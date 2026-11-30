@@ -17,7 +17,7 @@ import { SimuladorAporte, type ItemAporte } from "./SimuladorAporte";
 import { SeletorEstrategia } from "./SeletorEstrategia";
 import { SeletorMetodoTeto } from "./SeletorMetodoTeto";
 import { AlertasVenda } from "./AlertasVenda";
-import { alertasRecentes } from "@/lib/alertas";
+import { alertasCarteiraAtivos, alertasRecentes } from "@/lib/alertas";
 import { precosAlvoDoUsuario } from "@/lib/precoAlvo";
 import { AvisosPrecoAlvo } from "./AvisosPrecoAlvo";
 import { ConectarWhatsapp } from "./ConectarWhatsapp";
@@ -77,7 +77,9 @@ export default async function Painel() {
   const usuario = await exigirUsuario();
   const { exec, modo, estrategia, metodoTeto, rel, analises, porTicker, posicoes, evolucao, comparativo, proventosPorMes, rentMensal, resumo, setores, classes } = await carregarPainel(usuario);
   // Os alertas no celular vigiam a carteira do dono (Telegram/ntfy configurados no servidor)
-  const alertas = usuario.admin ? await alertasRecentes() : [];
+  // Os alertas podem ser desligados no próprio cartão; desligados, o vigia para e o cartão fica recolhido
+  const alertasAtivos = usuario.admin && (await alertasCarteiraAtivos());
+  const alertas = alertasAtivos ? await alertasRecentes() : [];
   const urgentes = alertas.filter((a) => a.nivel === "VENDER");
   const alvos = await precosAlvoDoUsuario(usuario.id);
   const botao = (
@@ -322,7 +324,7 @@ export default async function Painel() {
         </Cartao>
       )}
 
-      {usuario.admin && <AlertasVenda alertas={alertas} />}
+      {usuario.admin && <AlertasVenda alertas={alertas} ativo={alertasAtivos} />}
       {usuario.admin && evolutionAtiva() && <ConectarWhatsapp destino={process.env.WHATSAPP_NUMERO || null} />}
 
       {posicoes.some((p) => p.a?.alertas) && (

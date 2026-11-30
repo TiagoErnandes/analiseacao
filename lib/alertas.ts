@@ -30,6 +30,16 @@ async function garantirTabela() {
   )`);
 }
 
+/** Alertas da carteira ligados? O dono liga e desliga no painel (padrão: ligados). Desligados, o vigia não roda nem avisa no celular. */
+export async function alertasCarteiraAtivos(): Promise<boolean> {
+  try {
+    const [c] = await query<{ valor: string }>("select valor from config where chave = 'alertas_carteira'");
+    return c?.valor !== "0";
+  } catch {
+    return true; // tabela ainda não criada
+  }
+}
+
 /** Últimos alertas enviados (para o painel). */
 export async function alertasRecentes(dias = 7): Promise<Alerta[]> {
   try {
@@ -261,6 +271,7 @@ Seja rigoroso: queda de preço sozinha não é motivo para vender. Responda só 
 /** Vigia a carteira: notícias, fatos relevantes da CVM e queda forte. Roda várias vezes ao dia (agendador). */
 export async function vigiarCarteira(): Promise<number> {
   await garantirTabela();
+  if (!(await alertasCarteiraAtivos())) return 0; // desligados no painel
   const carteira = await query<{ ticker: string; tipo: string | null }>(
     // Os alertas no celular são do dono do site (Telegram/ntfy do servidor)
     "select ticker, tipo from carteira where quantidade > 0 and usuario_id is not distinct from (select id from usuarios where admin order by id limit 1)",
@@ -351,6 +362,7 @@ export async function vigiarCarteira(): Promise<number> {
 /** Depois da análise do dia: avisa quando um ativo da carteira passa a EVITAR. */
 export async function alertasDaAnalise(): Promise<void> {
   await garantirTabela();
+  if (!(await alertasCarteiraAtivos())) return; // desligados no painel
   const mudaram = await query<{ ticker: string; data: string; resumo_ia: string | null; alertas: string | null }>(
     `with ult as (select max(data) as d from analises),
           ant as (select max(data) as d from analises where data < (select d from ult))
