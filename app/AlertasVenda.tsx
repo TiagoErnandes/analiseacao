@@ -2,7 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import type { Alerta } from "@/lib/alertas";
-import { testarAlerta } from "./analise-actions";
+import { salvarAlertasCarteira, testarAlerta } from "./analise-actions";
 import { Cartao } from "./ui";
 
 const quando = (iso?: string) =>
@@ -12,9 +12,24 @@ const quando = (iso?: string) =>
  * Alertas dos últimos 7 dias (notícias graves, fatos relevantes, quedas fortes, EVITAR na análise),
  * agrupados por ativo: cada ativo mostra o alerta mais recente e os outros ficam recolhidos.
  */
-export function AlertasVenda({ alertas }: { alertas: Alerta[] }) {
+export function AlertasVenda({ alertas, ativo: inicial = true }: { alertas: Alerta[]; ativo?: boolean }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [testando, iniciar] = useTransition();
+  const [ativo, setAtivo] = useState(inicial);
+  const [salvando, salvar] = useTransition();
+  const alternar = () => {
+    const novo = !ativo;
+    setAtivo(novo); // muda na hora; o servidor recarrega o painel em seguida
+    setMsg(null);
+    salvar(async () => {
+      try {
+        await salvarAlertasCarteira(novo);
+      } catch {
+        setAtivo(!novo);
+        setMsg("Não deu para salvar. Tente de novo.");
+      }
+    });
+  };
   const [filtro, setFiltro] = useState<string | null>(null);
 
   const grupos = useMemo(() => {
@@ -27,6 +42,23 @@ export function AlertasVenda({ alertas }: { alertas: Alerta[] }) {
   }, [alertas]);
   const urgentes = alertas.filter((a) => a.nivel === "VENDER").length;
   const visiveis = filtro ? grupos.filter((g) => g.ticker === filtro) : grupos;
+
+  const chave = (
+    <label className="flex cursor-pointer items-center gap-2 text-xs text-suave">
+      {ativo ? "Ativados" : "Desativados"}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={ativo}
+        aria-label="Ativar alertas da carteira"
+        disabled={salvando}
+        onClick={alternar}
+        className={`relative h-5 w-9 rounded-full transition disabled:opacity-60 ${ativo ? "bg-marca" : "bg-painel2 ring-1 ring-borda"}`}
+      >
+        <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition ${ativo ? "left-[18px]" : "left-0.5"}`} />
+      </button>
+    </label>
+  );
 
   const botao = (
     <button
@@ -45,15 +77,25 @@ export function AlertasVenda({ alertas }: { alertas: Alerta[] }) {
       titulo={
         <span className="flex items-center gap-2">
           Alertas da carteira
-          {alertas.length > 0 && <span className="rounded-full bg-painel2 px-2 py-0.5 text-[11px] font-medium text-suave">{alertas.length} em 7 dias</span>}
-          {urgentes > 0 && <span className="rounded-full bg-baixa/15 px-2 py-0.5 text-[11px] font-semibold text-baixa">{urgentes} de venda</span>}
+          {ativo && alertas.length > 0 && <span className="rounded-full bg-painel2 px-2 py-0.5 text-[11px] font-medium text-suave">{alertas.length} em 7 dias</span>}
+          {ativo && urgentes > 0 && <span className="rounded-full bg-baixa/15 px-2 py-0.5 text-[11px] font-semibold text-baixa">{urgentes} de venda</span>}
         </span>
       }
-      acao={botao}
+      acao={
+        <span className="flex items-center gap-3">
+          {ativo && botao}
+          {chave}
+        </span>
+      }
     >
       <div className="space-y-3 p-4 text-sm">
         {msg && <p className="text-xs text-suave">{msg}</p>}
-        {alertas.length === 0 ? (
+        {!ativo ? (
+          <p className="text-suave">
+            Alertas desativados. O vigia não confere notícias, fatos relevantes nem quedas fortes e nada é enviado ao celular. Os avisos de
+            preço-alvo continuam funcionando.
+          </p>
+        ) : alertas.length === 0 ? (
           <p className="text-suave">Nenhum alerta nos últimos 7 dias. O vigia confere notícias, fatos relevantes e quedas fortes a cada 30 minutos.</p>
         ) : (
           <>

@@ -79,6 +79,13 @@ export async function salvarMetodoTeto(metodo: string) {
   revalidatePath("/", "layout");
 }
 
+/** Liga ou desliga os alertas da carteira (vigia de notícias, fatos relevantes, quedas fortes e EVITAR). Só o dono. */
+export async function salvarAlertasCarteira(ativo: boolean): Promise<void> {
+  await adminOuErro();
+  await query("insert into config (chave, valor) values ('alertas_carteira', $1) on conflict (chave) do update set valor = excluded.valor", [ativo ? "1" : "0"]);
+  revalidatePath("/");
+}
+
 /** Manda um alerta de teste para o celular (confere se o Telegram, o ntfy ou o WhatsApp estão configurados). */
 export async function testarAlerta(): Promise<{ ok: boolean; mensagem: string }> {
   if (!(await usuarioAtual())?.admin) return { ok: false, mensagem: "Os alertas no celular são só do dono do site." };
