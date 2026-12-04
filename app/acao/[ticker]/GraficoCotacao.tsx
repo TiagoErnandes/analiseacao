@@ -28,6 +28,9 @@ const COR_ALTA = "#22c55e";
 const COR_BAIXA = "#f05252";
 const COR_TETO = "#d95926";
 const COR_PM = "#6da7ec";
+const COR_COMPRA = "#facc15";
+
+type Compra = { data: string; quantidade: number; preco: number };
 
 /** Data curta da faixa medida (como 19/08/26), ou hora no gráfico de 1 dia. */
 function rotuloFaixa(t: number, periodo: Periodo) {
@@ -51,7 +54,8 @@ function rotuloData(t: number, periodo: Periodo, longo = false) {
 
 /**
  * Gráfico de cotação no estilo das plataformas de mercado: área colorida pela variação do período,
- * botões de período, régua com dica ao passar o mouse (ou o dedo) e linhas do preço teto e do seu preço médio.
+ * botões de período, régua com dica ao passar o mouse (ou o dedo), linhas do preço teto e do seu preço médio
+ * e pontos nas datas em que você comprou o ativo.
  */
 export function GraficoCotacao({
   ticker,
@@ -59,12 +63,14 @@ export function GraficoCotacao({
   moeda,
   teto,
   precoMedio,
+  compras = [],
 }: {
   ticker: string;
   tipo: string;
   moeda: string;
   teto: number | null;
   precoMedio: number | null;
+  compras?: Compra[];
 }) {
   const [periodo, setPeriodo] = useState<Periodo>("1a");
   const [dados, setDados] = useState<Record<string, Cotacao>>({});
@@ -72,6 +78,7 @@ export function GraficoCotacao({
   const [carregando, setCarregando] = useState(false);
   const [verTeto, setVerTeto] = useState(true);
   const [verPm, setVerPm] = useState(true);
+  const [verCompras, setVerCompras] = useState(true);
   const [foco, setFoco] = useState<number | null>(null);
   // Faixa medida entre dois pontos (índices): clique e arraste no computador, segure e arraste no celular
   const [sel, setSel] = useState<{ a: number; b: number } | null>(null);
@@ -113,6 +120,22 @@ export function GraficoCotacao({
   const tetoLinha = verTeto && mesmaMoeda && teto != null && teto > 0 ? teto : null;
   const pmLinha = verPm && mesmaMoeda && precoMedio != null && precoMedio > 0 ? precoMedio : null;
 
+  // Cada compra vai para o ponto do gráfico mais perto da data dela (só as que caem dentro do período)
+  const marcas = useMemo(() => {
+    if (!verCompras || !mesmaMoeda || pontos.length < 2 || !compras.length) return [];
+    const t0 = pontos[0].t, t1 = pontos[pontos.length - 1].t;
+    const folgaT = Math.max((t1 - t0) / (pontos.length - 1), 12 * 3600e3);
+    const lista: { i: number; c: Compra }[] = [];
+    for (const c of compras) {
+      const tc = Date.parse(`${c.data}T12:00:00-03:00`);
+      if (!Number.isFinite(tc) || tc < t0 - folgaT || tc > t1 + folgaT) continue;
+      let i = 0;
+      for (let k = 1; k < pontos.length; k++) if (Math.abs(pontos[k].t - tc) < Math.abs(pontos[i].t - tc)) i = k;
+      lista.push({ i, c });
+    }
+    return lista;
+  }, [verCompras, mesmaMoeda, pontos, compras]);
+
   const base = periodo === "1d" && atual?.anterior ? atual.anterior : pontos[0]?.c ?? null;
   const ultimo = pontos[pontos.length - 1]?.c ?? null;
   const variacao = base && ultimo ? ultimo / base - 1 : null;
@@ -125,7 +148,7 @@ export function GraficoCotacao({
     const vals = pontos.map((p) => p.c);
     let min = Math.min(...vals), max = Math.max(...vals);
     // Só estica a escala para o teto/PM se eles estiverem perto (senão a linha do preço vira um traço)
-    for (const ref of [tetoLinha, pmLinha, periodo === "1d" ? base : null]) {
+    for (const ref of [tetoLinha, pmLinha, periodo === "1d" ? base : null, ...marcas.map((mk) => mk.c.preco)]) {
       if (ref != null && ref > min * 0.8 && ref < max * 1.25) {
         min = Math.min(min, ref);
         max = Math.max(max, ref);
@@ -133,12 +156,15 @@ export function GraficoCotacao({
     }
     const folga = (max - min) * 0.08 || max * 0.02;
     return { min: min - folga, max: max + folga };
-  }, [pontos, tetoLinha, pmLinha, base, periodo]);
+  }, [pontos, tetoLinha, pmLinha, base, periodo, marcas]);
 
   const x = (i: number) => m.l + (i / Math.max(1, pontos.length - 1)) * (L - m.l - m.r);
   const y = (v: number) => (escala ? m.t + (1 - (v - escala.min) / (escala.max - escala.min)) * (A - m.t - m.b) : 0);
   const dentro = (v: number | null) => v != null && escala != null && v >= escala.min && v <= escala.max;
   const f = foco != null ? pontos[foco] : null;
+  // Compras sob o cursor (com alguns pixels de folga, para dar para acertar no celular)
+  const comprasFoco = foco != null ? marcas.filter((mk) => Math.abs(x(mk.i) - x(foco)) <= 6) : [];
+  const yMarca = (v: number) => Math.max(m.t, Math.min(A - m.b, y(v)));
 
   const caminho = pontos.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.c).toFixed(1)}`).join("");
   const area = pontos.length ? `${caminho}L${x(pontos.length - 1).toFixed(1)},${A - m.b}L${x(0).toFixed(1)},${A - m.b}Z` : "";
@@ -309,6 +335,12 @@ export function GraficoCotacao({
             Meu preço médio {dinheiro(precoMedio, moeda)}
           </button>
         )}
+        {compras.length > 0 && mesmaMoeda && (
+          <button onClick={() => setVerCompras((v) => !v)} className={`chip flex items-center gap-1.5 ${verCompras ? "chip-ativo" : ""}`}>
+            <span className="h-2.5 w-2.5 rounded-full ring-2 ring-fundo" style={{ background: COR_COMPRA }} />
+            Minhas compras{verCompras && pontos.length > 1 ? ` (${marcas.length} no período)` : ""}
+          </button>
+        )}
       </div>
 
       <div ref={caixa} className="relative mt-2" style={{ height: A }}>
@@ -391,6 +423,23 @@ export function GraficoCotacao({
                 {etiqueta(pmLinha!, COR_PM)}
               </>
             )}
+            {marcas.map((mk, k) => {
+              const emFoco = comprasFoco.includes(mk);
+              const fora = !dentro(mk.c.preco);
+              return (
+                <g key={k} pointerEvents="none">
+                  <line x1={x(mk.i)} x2={x(mk.i)} y1={yMarca(mk.c.preco)} y2={A - m.b} stroke={COR_COMPRA} strokeOpacity="0.35" strokeDasharray="2 3" />
+                  <circle
+                    cx={x(mk.i)}
+                    cy={yMarca(mk.c.preco)}
+                    r={emFoco ? 6.5 : 4.5}
+                    fill={fora ? "#10161e" : COR_COMPRA}
+                    stroke={fora ? COR_COMPRA : "#10161e"}
+                    strokeWidth="2"
+                  />
+                </g>
+              );
+            })}
             {faixa && (
               <g>
                 {[faixa.ini, faixa.fim].map((i) => {
@@ -475,6 +524,17 @@ export function GraficoCotacao({
                 Até o teto <b className={tetoLinha >= f.c ? "text-alta" : "text-baixa"}>{pctSinal(tetoLinha / f.c - 1)}</b>
               </p>
             )}
+            {comprasFoco.map((mk, k) => (
+              <p key={k} className="mt-1 flex items-center gap-1.5 border-t border-borda pt-1">
+                <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: COR_COMPRA }} />
+                <span>
+                  Compra {new Date(`${mk.c.data}T12:00:00-03:00`).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit" })}:{" "}
+                  <b>
+                    {mk.c.quantidade.toLocaleString("pt-BR", { maximumFractionDigits: 8 })} × {dinheiro(mk.c.preco, moeda)}
+                  </b>
+                </span>
+              </p>
+            ))}
           </div>
         )}
       </div>
@@ -497,6 +557,7 @@ export function GraficoCotacao({
       )}
       <p className="mt-3 text-[11px] text-fraco">
         Dica: clique e arraste no gráfico (no celular, segure e arraste) para medir a variação entre duas datas. Clique de novo para limpar.
+        {marcas.length > 0 && " Os pontos amarelos são as suas compras: passe o mouse (ou o dedo) em cima para ver quantidade e preço."}
       </p>
       <p className="mt-1 text-[11px] text-fraco">Fonte: Yahoo Finance (pode ter atraso de até 15 minutos).</p>
     </div>
