@@ -29,6 +29,14 @@ const COR_BAIXA = "#f05252";
 const COR_TETO = "#d95926";
 const COR_PM = "#6da7ec";
 
+/** Data curta da faixa medida (como 19/08/26), ou hora no gráfico de 1 dia. */
+function rotuloFaixa(t: number, periodo: Periodo) {
+  const d = new Date(t);
+  if (periodo === "1d") return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  if (periodo === "5d") return d.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit" });
+}
+
 function rotuloData(t: number, periodo: Periodo, longo = false) {
   const d = new Date(t);
   if (periodo === "1d") return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
@@ -65,6 +73,9 @@ export function GraficoCotacao({
   const [verTeto, setVerTeto] = useState(true);
   const [verPm, setVerPm] = useState(true);
   const [foco, setFoco] = useState<number | null>(null);
+  // Faixa medida entre dois pontos (índices): clique e arraste no computador, segure e arraste no celular
+  const [sel, setSel] = useState<{ a: number; b: number } | null>(null);
+  const arraste = useRef<{ ancora: number; ativo: boolean; toque: boolean; x0: number; y0: number; timer?: ReturnType<typeof setTimeout> } | null>(null);
 
   const caixa = useRef<HTMLDivElement>(null);
   const [L, setL] = useState(720);
@@ -150,11 +161,77 @@ export function GraficoCotacao({
   const maximo = pontos.length ? Math.max(...pontos.map((p) => p.c)) : null;
   const gradId = `grad-${ticker}`;
 
-  function mover(clientX: number, r: DOMRect) {
+  function indice(clientX: number, r: DOMRect) {
     const px = ((clientX - r.left) / r.width) * L;
     const i = Math.round(((px - m.l) / (L - m.l - m.r)) * (pontos.length - 1));
-    setFoco(Math.max(0, Math.min(pontos.length - 1, i)));
+    return Math.max(0, Math.min(pontos.length - 1, i));
   }
+
+  function soltar() {
+    const d = arraste.current;
+    if (d?.timer) clearTimeout(d.timer);
+    arraste.current = null;
+    return d;
+  }
+
+  function aoPressionar(e: React.PointerEvent<SVGSVGElement>) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    soltar();
+    const i = indice(e.clientX, e.currentTarget.getBoundingClientRect());
+    const toque = e.pointerType !== "mouse";
+    const d: NonNullable<typeof arraste.current> = { ancora: i, ativo: !toque, toque, x0: e.clientX, y0: e.clientY };
+    arraste.current = d;
+    if (toque) {
+      // No celular, arrastar direto continua mostrando o preço do dia; segurar um instante fixa o ponto inicial
+      setSel(null);
+      setFoco(i);
+      d.timer = setTimeout(() => {
+        if (arraste.current !== d) return;
+        d.ativo = true;
+        setSel({ a: d.ancora, b: d.ancora });
+        setFoco(null);
+        navigator.vibrate?.(15);
+      }, 350);
+    } else {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setSel({ a: i, b: i });
+      setFoco(null);
+    }
+  }
+
+  function aoMover(e: React.PointerEvent<SVGSVGElement>) {
+    const i = indice(e.clientX, e.currentTarget.getBoundingClientRect());
+    const d = arraste.current;
+    if (d?.ativo) {
+      setSel({ a: d.ancora, b: i });
+      return;
+    }
+    if (d?.toque && d.timer && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 8) {
+      clearTimeout(d.timer);
+      d.timer = undefined;
+    }
+    // Com uma faixa medida na tela, o mouse não troca a dica (clique de novo para limpar)
+    if (!d && sel && sel.a !== sel.b) return;
+    setFoco(i);
+  }
+
+  function aoSoltar() {
+    const d = soltar();
+    if (d?.toque) setFoco(null);
+    // Clique sem arrastar limpa a faixa
+    setSel((s) => (s && s.a !== s.b ? s : null));
+  }
+
+  const faixa =
+    sel && sel.a !== sel.b && pontos[sel.a] && pontos[sel.b]
+      ? (() => {
+          const ini = Math.min(sel.a, sel.b), fim = Math.max(sel.a, sel.b);
+          const p0 = pontos[ini], p1 = pontos[fim];
+          return { ini, fim, p0, p1, dif: p1.c - p0.c, pct: p1.c / p0.c - 1 };
+        })()
+      : null;
+  const corFaixa = faixa && faixa.dif < 0 ? COR_BAIXA : COR_ALTA;
 
   const etiqueta = (v: number, fundo: string, texto = "#0a0e14") => (
     <g>
@@ -169,9 +246,18 @@ export function GraficoCotacao({
     <div className="p-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="tabular-nums">
-          <p className="text-2xl font-semibold tracking-tight">{dinheiro(f?.c ?? ultimo, moedaGrafico)}</p>
+          <p className="text-2xl font-semibold tracking-tight">{dinheiro(faixa?.p1.c ?? f?.c ?? ultimo, moedaGrafico)}</p>
           <p className="text-sm">
-            {f && base ? (
+            {faixa ? (
+              <>
+                <span className={faixa.dif >= 0 ? "text-alta" : "text-baixa"}>
+                  {faixa.dif >= 0 ? "▲" : "▼"} {pctSinal(faixa.pct, 2)} ({dinheiro(faixa.dif, moedaGrafico)})
+                </span>{" "}
+                <span className="text-xs text-fraco">
+                  de {rotuloFaixa(faixa.p0.t, periodo)} a {rotuloFaixa(faixa.p1.t, periodo)}
+                </span>
+              </>
+            ) : f && base ? (
               <>
                 <span className={f.c >= base ? "text-alta" : "text-baixa"}>{pctSinal(f.c / base - 1, 2)}</span>{" "}
                 <span className="text-xs text-fraco">em {rotuloData(f.t, periodo, true)}</span>
@@ -197,6 +283,8 @@ export function GraficoCotacao({
               onClick={() => {
                 setPeriodo(p.id);
                 setFoco(null);
+                setSel(null);
+                soltar();
               }}
               className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition ${
                 periodo === p.id ? "bg-fundo text-texto shadow ring-1 ring-borda" : "text-suave hover:text-texto"
@@ -227,12 +315,20 @@ export function GraficoCotacao({
         {pontos.length > 1 && escala ? (
           <svg
             viewBox={`0 0 ${L} ${A}`}
-            className={`block w-full touch-pan-y select-none transition-opacity ${carregando ? "opacity-40" : ""}`}
-            style={{ height: A }}
-            onMouseLeave={() => setFoco(null)}
-            onMouseMove={(e) => mover(e.clientX, e.currentTarget.getBoundingClientRect())}
-            onTouchMove={(e) => mover(e.touches[0].clientX, e.currentTarget.getBoundingClientRect())}
-            onTouchEnd={() => setFoco(null)}
+            className={`block w-full cursor-crosshair touch-pan-y select-none transition-opacity ${carregando ? "opacity-40" : ""}`}
+            style={{ height: A, WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
+            onPointerDown={aoPressionar}
+            onPointerMove={aoMover}
+            onPointerUp={aoSoltar}
+            onPointerCancel={() => {
+              soltar();
+              setFoco(null);
+              setSel((s) => (s && s.a !== s.b ? s : null));
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === "mouse" && !arraste.current) setFoco(null);
+            }}
+            onContextMenu={(e) => e.preventDefault()}
             role="img"
             aria-label={`Cotação de ${ticker}`}
           >
@@ -250,7 +346,8 @@ export function GraficoCotacao({
                 </text>
               </g>
             ))}
-            {marcasX.map((i, k) => (
+            {marcasX.map((i, k) =>
+              faixa && [faixa.ini, faixa.fim].some((j) => Math.abs(x(j) - x(i)) < 70) ? null : (
               <text
                 key={i}
                 x={x(i)}
@@ -260,9 +357,25 @@ export function GraficoCotacao({
               >
                 {rotuloData(pontos[i].t, periodo)}
               </text>
-            ))}
+              )
+            )}
             {periodo === "1d" && dentro(base) && (
               <line x1={m.l} x2={L - m.r} y1={y(base!)} y2={y(base!)} stroke="#66727f" strokeDasharray="1 3" />
+            )}
+            {sel && (
+              <g>
+                <rect
+                  x={x(Math.min(sel.a, sel.b))}
+                  y={m.t}
+                  width={Math.max(0, x(Math.max(sel.a, sel.b)) - x(Math.min(sel.a, sel.b)))}
+                  height={A - m.t - m.b}
+                  fill={corFaixa}
+                  fillOpacity="0.1"
+                />
+                {[sel.a, sel.b].map((i, k) => (
+                  <line key={k} x1={x(i)} x2={x(i)} y1={m.t} y2={A - m.b} stroke={corFaixa} strokeOpacity="0.8" strokeDasharray="3 3" />
+                ))}
+              </g>
             )}
             <path d={area} fill={`url(#${gradId})`} />
             <path d={caminho} fill="none" stroke={cor} strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
@@ -278,7 +391,25 @@ export function GraficoCotacao({
                 {etiqueta(pmLinha!, COR_PM)}
               </>
             )}
-            {ultimo != null && !f && (
+            {faixa && (
+              <g>
+                {[faixa.ini, faixa.fim].map((i) => {
+                  const rot = rotuloFaixa(pontos[i].t, periodo);
+                  const w = rot.length * 6.2 + 14;
+                  const cx = Math.max(m.l + w / 2, Math.min(L - m.r - w / 2, x(i)));
+                  return (
+                    <g key={i}>
+                      <circle cx={x(i)} cy={y(pontos[i].c)} r="4.5" fill="#10161e" stroke={corFaixa} strokeWidth="2" />
+                      <rect x={cx - w / 2} y={A - m.b + 3} width={w} height={20} rx={10} fill="#e6edf3" />
+                      <text x={cx} y={A - m.b + 17} textAnchor="middle" fontSize="11" fontWeight="600" fill="#0a0e14">
+                        {rot}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            )}
+            {ultimo != null && !f && !faixa && (
               <>
                 {etiqueta(ultimo, cor)}
                 <circle cx={x(pontos.length - 1)} cy={y(ultimo)} r="3.5" fill={cor} />
@@ -314,7 +445,25 @@ export function GraficoCotacao({
             </span>
           );
         })}
-        {f && (
+        {faixa && (
+          <div
+            className="pointer-events-none absolute top-1 -translate-x-1/2 whitespace-nowrap rounded-lg px-3 py-1.5 text-center text-white shadow-xl tabular-nums"
+            style={{
+              background: corFaixa === COR_ALTA ? "#15803d" : "#c53030",
+              left: Math.max(110, Math.min(L - 110, (x(faixa.ini) + x(faixa.fim)) / 2)),
+            }}
+          >
+            <p className="text-[11px] font-medium opacity-90">
+              {rotuloFaixa(faixa.p0.t, periodo)} – {rotuloFaixa(faixa.p1.t, periodo)}
+            </p>
+            <p className="text-[11px] font-medium">
+              {dinheiro(faixa.p0.c, moedaGrafico)} → {dinheiro(faixa.p1.c, moedaGrafico)} ({faixa.dif >= 0 ? "+" : ""}
+              {dinheiro(faixa.dif, moedaGrafico)})
+            </p>
+            <p className="text-lg font-bold leading-tight">{pctSinal(faixa.pct, 2)}</p>
+          </div>
+        )}
+        {f && !faixa && (
           <div
             className="pointer-events-none absolute top-1 rounded-lg border border-borda bg-fundo/95 px-3 py-2 text-xs shadow-xl tabular-nums"
             style={x(foco!) > L / 2 ? { right: L - x(foco!) + 12 } : { left: x(foco!) + 12 }}
@@ -346,7 +495,10 @@ export function GraficoCotacao({
           Cotação em {moedaGrafico} na fonte; o preço teto da análise está em {moeda}, por isso a linha do teto não aparece.
         </p>
       )}
-      <p className="mt-3 text-[11px] text-fraco">Fonte: Yahoo Finance (pode ter atraso de até 15 minutos).</p>
+      <p className="mt-3 text-[11px] text-fraco">
+        Dica: clique e arraste no gráfico (no celular, segure e arraste) para medir a variação entre duas datas. Clique de novo para limpar.
+      </p>
+      <p className="mt-1 text-[11px] text-fraco">Fonte: Yahoo Finance (pode ter atraso de até 15 minutos).</p>
     </div>
   );
 }
