@@ -64,7 +64,18 @@ export default async function AcaoPage({ params }: Params) {
     ? (await query<{ ativo: boolean }>("select ativo from universo where ticker = $1", [ticker]).catch(() => []))[0]?.ativo === true
     : true;
 
-  const [historico, exigido, alvo] = await Promise.all([historicoDe(ticker), yieldAtual(), precoAlvoDe(usuario.id, ticker).catch(() => null)]);
+  const [historico, exigido, alvo, compras] = await Promise.all([
+    historicoDe(ticker),
+    yieldAtual(),
+    precoAlvoDe(usuario.id, ticker).catch(() => null),
+    // Suas compras deste ativo, para marcar no gráfico (preço na moeda em que foi lançado)
+    query<{ data: string; quantidade: number; preco: number; moeda: string }>(
+      `select data::text, quantidade, preco,
+              case when tipo_ativo in ('stock', 'etf_int', 'reit') then 'USD' else 'BRL' end as moeda
+         from operacoes where usuario_id is not distinct from $1 and ticker = $2 and tipo = 'C' order by data, id`,
+      [usuario.id, ticker],
+    ).catch(() => []),
+  ]);
   const yAcao = pct(exigido.acao, 1);
   const yFii = pct(exigido.fii, 1);
   const textoJuro = exigido.juroReal
@@ -182,7 +193,9 @@ export default async function AcaoPage({ params }: Params) {
       </nav>
 
       <Cartao titulo={`Cotação de ${a.ticker}`} id="grafico">
-        <GraficoCotacao ticker={a.ticker} tipo={tipo} moeda={moeda} teto={a.preco_teto} precoMedio={pos?.preco_medio ?? null} />
+        <GraficoCotacao ticker={a.ticker} tipo={tipo} moeda={moeda} teto={a.preco_teto} precoMedio={pos?.preco_medio ?? null}
+          compras={compras.filter((c) => c.moeda === moeda).map(({ data, quantidade, preco }) => ({ data, quantidade, preco }))}
+        />
       </Cartao>
 
       <section id="valuation" className="grid scroll-mt-32 gap-4 lg:grid-cols-3">
