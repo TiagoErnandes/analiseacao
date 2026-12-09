@@ -225,6 +225,9 @@ export async function migrar() {
     -- Sinal de vida da análise (a cada 30s) e etapa atual: uma execução sem sinal há minutos foi interrompida
     alter table execucoes add column if not exists batida timestamptz;
     alter table execucoes add column if not exists etapa text;
+    -- Modo da IA usado na análise e o que houve com a Busca Google / chave paga do Gemini
+    alter table execucoes add column if not exists modo text;
+    alter table execucoes add column if not exists busca jsonb;
     -- Documentos oficiais da CVM (fatos relevantes, comunicados, avisos) e lucro anual dos balanços (DFP)
     create table if not exists cvm_documentos (
       protocolo text primary key,

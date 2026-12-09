@@ -39,6 +39,63 @@ const MODELOS_GEMINI = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : [
 let modeloGemini = MODELOS_GEMINI[0];
 /** 429 do Google que não passa esperando: projeto sem faturamento ou com cota zerada ("check your plan and billing details"). */
 const SEM_FATURAMENTO = /plan and billing|billing details|limit:\s*0\b/i;
+/**
+ * Preço da chave paga do Gemini (US$ por milhão de tokens: entrada, saída com o "pensamento"), para estimar o custo no painel.
+ * Tabela do Google (ai.google.dev/gemini-api/docs/pricing): Flash 3.x US$ 1,50 / 9,00; Flash-Lite US$ 0,25 / 1,50.
+ * GEMINI_PRECO="entrada,saida" troca o preço se o Google mudar. A chave grátis não cobra nada.
+ * A Busca Google tem 5.000 pesquisas por mês sem custo; depois, US$ 14 a cada 1.000 consultas.
+ */
+function precoGemini(modelo: string): [number, number] {
+  const env = process.env.GEMINI_PRECO?.split(",").map(Number);
+  if (env?.length === 2 && env.every((n) => Number.isFinite(n) && n >= 0)) return [env[0], env[1]];
+  return /lite/i.test(modelo) ? [0.25, 1.5] : [1.5, 9];
+}
+export const BUSCAS_GRATIS_MES = 5000;
+export const PRECO_CONSULTA_GOOGLE_USD = 14 / 1000;
+export function custoGeminiUsd(modelo: string, entrada: number, saida: number) {
+  const [pe, ps] = precoGemini(modelo);
+  return (entrada * pe + saida * ps) / 1e6;
+}
+
+/**
+ * O que aconteceu com a Busca Google e com a chave paga do Gemini numa análise (gravado na execução e mostrado no painel).
+ * pesquisa: feita (todas as partes), parcial (algumas falharam), falhou (nenhuma), guardada (reaproveitou a de hoje),
+ * sem_chave (modo com busca sem GEMINI_API_KEY_PAGO), nao_usa (o modo não pesquisa).
+ */
+export type RelatorioBusca = {
+  modo: ModoIa;
+  pesquisa: "feita" | "parcial" | "falhou" | "guardada" | "sem_chave" | "nao_usa" | "nada_mudou" | "ia_falhou";
+  pesquisa_chave?: "paga" | "gratis" | null;
+  partes?: number;
+  partes_ok?: number;
+  fontes?: number;
+  consultas?: number;
+  erro_pesquisa?: string | null;
+  /** Partes das notas (decisão do Gemini) e qual chave respondeu cada uma. */
+  notas_partes?: number;
+  notas_paga?: number;
+  notas_gratis?: number;
+  notas_falharam?: number;
+  /** Por que a chave paga falhou nas notas (e caiu para a grátis). */
+  erro_paga?: string | null;
+  /** Tokens cobrados na chave paga e o custo estimado deles (US$). */
+  tokens_pagos?: { entrada: number; saida: number };
+  custo_estimado_usd?: number;
+  erro?: string | null;
+};
+
+/** Motivo curto de uma falha do Gemini, para o painel. */
+export function motivoCurto(msg: string): string {
+  if (SEM_FATURAMENTO.test(msg) || /sem cota ou faturamento/i.test(msg)) return "Google recusou a chave paga: projeto sem faturamento ou sem cota de busca (HTTP 429)";
+  if (/HTTP 429/.test(msg)) return "limite de uso do Google atingido (HTTP 429)";
+  if (/HTTP 40[13]/.test(msg)) return "chave recusada pelo Google (HTTP 401/403)";
+  if (/HTTP 50\d/.test(msg)) return "Google sobrecarregado (HTTP 5xx)";
+  if (/não configurada/.test(msg)) return msg;
+  if (/JSON inválido/.test(msg)) return "resposta do Gemini fora do formato";
+  if (/fetch failed|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket/i.test(msg)) return "falha de rede até o Google";
+  return msg.slice(0, 160);
+}
+
 /** Ativos por chamada na decisão do Gemini (as partes vão em paralelo). */
 const GEMINI_POR_CHAMADA = 20;
 /** O que a IA deve priorizar em cada estratégia da carteira. */
@@ -105,7 +162,7 @@ const Decisao = z.object({
   justificativa_geral: z.string(),
 });
 export type SaidaIa = z.infer<typeof Decisao> & { revisao: string | null };
-export type CustoIa = { usd: number; modelo: string; entrada: number; saida: number; buscas: number; lote: boolean };
+export type CustoIa = { usd: number; modelo: string; entrada: number; saida: number; buscas: number; lote: boolean; busca?: RelatorioBusca };
 
 function textoDe(content: Anthropic.Beta.BetaContentBlock[]): string {
   return content
@@ -171,7 +228,7 @@ export async function gemini(
   sistema: string,
   pergunta: string,
   opcoes: { buscar?: boolean; json?: boolean; paga?: boolean; esquema?: object },
-): Promise<{ texto: string; fontes: string[]; entrada: number; saida: number }> {
+): Promise<{ texto: string; fontes: string[]; consultas: number; entrada: number; saida: number; modelo: string; usd: number }> {
   const nomeChave = opcoes.paga ? "GEMINI_API_KEY_PAGO" : "GEMINI_API_KEY";
   const chave = chaveGemini(!!opcoes.paga);
   if (!chave) throw new Error(`${nomeChave} não configurada`);
@@ -278,8 +335,12 @@ export async function gemini(
       if (modelo !== modeloGemini) console.log(`  Gemini: usando ${modelo}`);
       if (!semCota) modeloGemini = modelo;
       const fontes = [...new Set(((c?.groundingMetadata?.groundingChunks ?? []) as any[]).map((g) => g?.web?.title).filter(Boolean))] as string[];
+      const consultas = ((c?.groundingMetadata?.webSearchQueries ?? []) as unknown[]).length;
       const uso = j?.usageMetadata ?? {};
-      return { texto, fontes, entrada: Number(uso.promptTokenCount) || 0, saida: (Number(uso.candidatesTokenCount) || 0) + (Number(uso.thoughtsTokenCount) || 0) };
+      const entrada = Number(uso.promptTokenCount) || 0;
+      const saida = (Number(uso.candidatesTokenCount) || 0) + (Number(uso.thoughtsTokenCount) || 0);
+      // Só a chave paga cobra: a grátis fica em US$ 0
+      return { texto, fontes, consultas, entrada, saida, modelo, usd: opcoes.paga ? custoGeminiUsd(modelo, entrada, saida) : 0 };
     }
   }
   throw ultimoErro ?? new Error("Gemini: nenhum modelo disponível");
@@ -297,7 +358,18 @@ export async function pesquisaDetalhada(
   hoje: string,
   tickers: string[],
   soPaga: boolean,
-): Promise<{ texto: string | null; entrada: number; saida: number; partes: number; partesOk: number; erros: string[] }> {
+): Promise<{
+  texto: string | null;
+  entrada: number;
+  saida: number;
+  partes: number;
+  partesOk: number;
+  erros: string[];
+  fontes: number;
+  consultas: number;
+  usd: number;
+  paga: boolean;
+}> {
   const pedidos = [
     `Hoje é ${hoje}. Escreva sob o título "### CENÁRIO": Selic, IPCA, Ibovespa e dólar hoje; as decisões e expectativas do Copom;
 as notícias de política, fiscal e economia do Brasil e do exterior que mais mexem com a bolsa nos últimos 7 dias; e os setores em alta ou em baixa.
@@ -321,6 +393,10 @@ Seja detalhado, com números, datas e fontes. Se não achar nada sobre um ativo,
     partes: pedidos.length,
     partesOk: ok.length,
     erros: res.flatMap((r) => (r.status === "rejected" ? [(r.reason as Error).message] : [])),
+    fontes: ok.reduce((s, r) => s + r.fontes, 0),
+    consultas: ok.reduce((s, r) => s + r.consultas, 0),
+    usd: ok.reduce((s, r) => s + r.usd, 0),
+    paga: !!chaveGemini(true),
   };
 }
 
@@ -341,11 +417,18 @@ export function trechosDaPesquisa(pesquisa: string, tickers: string[]): string {
 }
 
 /** Pesquisa com a Busca Google. Usa a chave paga se houver (a Busca Google exige faturamento); senão, tenta a grátis. */
-export async function pesquisarComGemini(pergunta: string, soPaga = false): Promise<{ texto: string; entrada: number; saida: number } | null> {
+export async function pesquisarComGemini(
+  pergunta: string,
+  soPaga = false,
+): Promise<{ texto: string; entrada: number; saida: number; fontes: number; consultas: number; usd: number } | null> {
   const paga = !!chaveGemini(true);
   if (!paga && (soPaga || !chaveGemini(false))) return null;
   const r = await gemini(SISTEMA_PESQUISA, pergunta, { buscar: true, paga });
-  return { ...r, texto: r.fontes.length ? `${r.texto}\n\nFontes (Busca Google): ${r.fontes.slice(0, 15).join(", ")}` : r.texto };
+  return {
+    ...r,
+    fontes: r.fontes.length,
+    texto: r.fontes.length ? `${r.texto}\n\nFontes (Busca Google): ${r.fontes.slice(0, 15).join(", ")}` : r.texto,
+  };
 }
 
 /**
@@ -434,6 +517,16 @@ export async function analisarComIa(
   const ehGemini = modo === "gratis" || modo === "gemini_busca";
   const client = ehGemini ? (null as unknown as Anthropic) : new Anthropic({ timeout: 15 * 60 * 1000 });
   const custo: CustoIa = { usd: 0, modelo: cfg.modelo, entrada: 0, saida: 0, buscas: 0, lote: false };
+  const busca: RelatorioBusca = { modo, pesquisa: "nao_usa", tokens_pagos: { entrada: 0, saida: 0 }, custo_estimado_usd: 0 };
+  custo.busca = busca;
+  /** Soma o que a chave paga do Gemini cobrou (estimativa pelos tokens). */
+  const somarPago = (r: { entrada: number; saida: number; usd: number }) => {
+    if (!r.usd) return;
+    busca.tokens_pagos!.entrada += r.entrada;
+    busca.tokens_pagos!.saida += r.saida;
+    busca.custo_estimado_usd! += r.usd;
+    custo.usd += r.usd;
+  };
   const fallback = cfg.modelo.startsWith("claude-sonnet")
     ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }
     : {};
@@ -444,6 +537,7 @@ export async function analisarComIa(
   // 1) Pesquisa de notícias, uma vez por dia (guardada assim que termina, para o modo grátis reaproveitar)
   let pesquisa = pesquisaGuardada;
   let pesquisaPor: string | null = pesquisa ? "guardada" : null;
+  if (pesquisa && modo !== "gratis") busca.pesquisa = "guardada";
   const todos = [...new Set([...selecao.map((l) => l.ticker), ...reaproveitadas.map((r) => r.ticker)])];
   const foco = todos.join(", ");
   const pedido = (buscas: number | null) => `Hoje é ${hoje}.${buscas ? ` Use no máximo ${buscas} buscas, agrupando vários ativos por busca.` : ""}
@@ -453,11 +547,23 @@ Responda em tópicos curtos: um de cenário e um por ticker com novidade (com da
   // No modo grátis não pesquisa: a Busca Google não funciona sem faturamento e só gastaria tempo
   if (!pesquisa && modo === "gemini_busca" && !chaveGemini(true)) {
     console.warn("  Modo Gemini com Busca Google sem GEMINI_API_KEY_PAGO: seguindo sem notícias da internet.");
+    busca.pesquisa = "sem_chave";
+    busca.erro_pesquisa = "GEMINI_API_KEY_PAGO não configurada";
   } else if (!pesquisa && modo !== "gratis" && (chaveGemini(true) || chaveGemini(false))) {
     opcoes.progresso?.(`IA pesquisando notícias de ${todos.length} ativos na Busca Google`);
     const r = await pesquisaDetalhada(hoje, todos, modo === "gemini_busca");
     custo.entrada += r.entrada;
     custo.saida += r.saida;
+    somarPago(r);
+    Object.assign(busca, {
+      pesquisa: r.partesOk === r.partes ? "feita" : r.partesOk ? "parcial" : "falhou",
+      pesquisa_chave: r.paga ? "paga" : "gratis",
+      partes: r.partes,
+      partes_ok: r.partesOk,
+      fontes: r.fontes,
+      consultas: r.consultas,
+      erro_pesquisa: r.erros.length ? motivoCurto(r.erros[0]) : null,
+    } satisfies Partial<RelatorioBusca>);
     if (r.texto) {
       pesquisa = r.texto;
       pesquisaPor = `Gemini (${modeloGemini}, ${r.partesOk} de ${r.partes} partes, ${r.entrada} tokens de entrada, ${r.saida} de saída)`;
@@ -513,6 +619,10 @@ ${pesquisa ? `\nPesquisa:\n${tickers ? trechosDaPesquisa(pesquisa, tickers) : pe
     const partes: LinhaParaIa[][] = [];
     for (let i = 0; i < selecao.length; i += GEMINI_POR_CHAMADA) partes.push(selecao.slice(i, i + GEMINI_POR_CHAMADA));
     let prontas = 0;
+    busca.notas_partes = partes.length;
+    busca.notas_paga = 0;
+    busca.notas_gratis = 0;
+    busca.notas_falharam = 0;
     opcoes.progresso?.(`IA dando as notas (0 de ${partes.length} partes prontas)`);
     // Uma parte: com a chave paga; se ela falhar (limite, faturamento), tenta a mesma parte com a chave grátis
     const notasDaParte = async (parte: LinhaParaIa[]) => {
@@ -521,6 +631,7 @@ ${pesquisa ? `\nPesquisa:\n${tickers ? trechosDaPesquisa(pesquisa, tickers) : pe
         const r = await gemini(SYSTEM, pedidoParte, { json: true, paga: comPaga });
         custo.entrada += r.entrada;
         custo.saida += r.saida;
+        somarPago(r);
         try {
           return Decisao.parse(JSON.parse(r.texto));
         } catch (err) {
@@ -528,11 +639,22 @@ ${pesquisa ? `\nPesquisa:\n${tickers ? trechosDaPesquisa(pesquisa, tickers) : pe
         }
       };
       try {
-        return await uma(paga);
+        try {
+          const d = await uma(paga);
+          if (paga) busca.notas_paga!++;
+          else busca.notas_gratis!++;
+          return d;
+        } catch (err) {
+          if (paga) busca.erro_paga ??= motivoCurto((err as Error).message);
+          if (!paga || !chaveGemini(false)) throw err;
+          console.warn(`  Gemini com a chave paga falhou numa parte (${(err as Error).message.slice(0, 200)}); tentando com a chave grátis.`);
+          const d = await uma(false);
+          busca.notas_gratis!++;
+          return d;
+        }
       } catch (err) {
-        if (!paga || !chaveGemini(false)) throw err;
-        console.warn(`  Gemini com a chave paga falhou numa parte (${(err as Error).message.slice(0, 200)}); tentando com a chave grátis.`);
-        return await uma(false);
+        busca.notas_falharam!++;
+        throw err;
       } finally {
         opcoes.progresso?.(`IA dando as notas (${++prontas} de ${partes.length} partes prontas)`);
       }
@@ -545,7 +667,7 @@ ${pesquisa ? `\nPesquisa:\n${tickers ? trechosDaPesquisa(pesquisa, tickers) : pe
     if (!respostas.length) throw new Error(erros[0] ?? "Gemini sem resposta");
     const saida = juntarDecisoes(respostas, selecao, reaproveitadas);
     console.log(
-      `  IA: Gemini (${modeloGemini}), ${paga ? "chave paga (o custo aparece no AI Studio)" : "grátis"}: ${custo.entrada} tokens de entrada, ${custo.saida} de saída`,
+      `  IA: Gemini (${modeloGemini}), ${paga ? `chave paga (≈ US$ ${custo.usd.toFixed(4)} estimado; o valor real aparece no AI Studio)` : "grátis"}: ${custo.entrada} tokens de entrada, ${custo.saida} de saída`,
     );
     return { saida: { ...saida, revisao: null }, custo: { ...custo, modelo: modeloGemini }, pesquisa };
   }

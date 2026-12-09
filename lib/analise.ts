@@ -2,7 +2,7 @@
 import { atualizarIndices } from "./indices";
 import { estrategiaAtual } from "./estrategia";
 import { createHash } from "node:crypto";
-import { analisarComIa, selecionarParaIa, type CustoIa, type LinhaParaIa, type ModoIa, type NotaReaproveitada, type SaidaIa } from "./ai";
+import { analisarComIa, motivoCurto, selecionarParaIa, type CustoIa, type RelatorioBusca, type LinhaParaIa, type ModoIa, type NotaReaproveitada, type SaidaIa } from "./ai";
 import { buscarAcao, lerCache, salvarCache, buscarExterior, cotacaoDolar, usoFontes, zerarUsoFontes, type DadosAcao } from "./mercado";
 import { SO_YAHOO, infoTipo } from "./tipos";
 import { garimpar } from "./garimpo";
@@ -123,6 +123,8 @@ function avaliar(d: DadosAcao, exigido: YieldExigido, lucros: HistoricoLucro | n
 }
 
 let custoDaExecucao: CustoIa | null = null;
+/** Modo usado e o que houve com a Busca Google / chave paga do Gemini (vai para a execução e aparece no painel). */
+let buscaDaExecucao: RelatorioBusca | null = null;
 let economiaDaExecucao = 0; // US$ que deixaram de ser gastos (notas reaproveitadas + desconto do lote)
 let execucaoAtual: number | null = null;
 
@@ -270,6 +272,7 @@ function decisaoPorCalculo(
 /** `forcarModo`: roda neste modo da IA em vez do escolhido no painel (as outras contas só rodam no grátis). */
 export async function executarAnalise(origem: "agendador" | "botao" | "manual" = "manual", forcarModo?: ModoIa) {
   custoDaExecucao = null;
+  buscaDaExecucao = null;
   economiaDaExecucao = 0;
   zerarUsoFontes();
   pesquisaDoDia = null;
@@ -473,6 +476,7 @@ export async function executarAnalise(origem: "agendador" | "botao" | "manual" =
   const reaproveitadas = new Map<string, SaidaIa["acoes"][number]>();
   let ia: SaidaIa;
   let custo: CustoIa | null = null;
+  buscaDaExecucao = { modo, pesquisa: "nao_usa" };
   if (modo === "sem_ia") {
     // Sem IA só atualiza preços e cálculo: as notas da última análise com IA continuam valendo
     for (const [t, n] of await notasGuardadasDaIa()) reaproveitadas.set(t, n);
@@ -515,6 +519,7 @@ export async function executarAnalise(origem: "agendador" | "botao" | "manual" =
         ia = decisaoPorCalculo(comNota, "Nenhum ativo mudou desde a última análise com IA: as notas foram reaproveitadas, sem custo.");
         ia.acoes = [...reaproveitadas.values()];
         economiaDaExecucao = custoPorAtivo * iguais.length;
+        buscaDaExecucao = { modo, pesquisa: "nada_mudou" };
       } else {
         const guardada = { pesquisa: await pesquisaGuardada(hoje, modo) };
         const ref: NotaReaproveitada[] = iguais.map((l) => ({
@@ -536,6 +541,7 @@ export async function executarAnalise(origem: "agendador" | "botao" | "manual" =
         ia = r.saida;
         ia.acoes = [...r.saida.acoes, ...[...reaproveitadas.values()].filter((a) => !r.saida.acoes.some((n) => n.ticker.toUpperCase() === a.ticker))];
         custo = r.custo;
+        buscaDaExecucao = r.custo.busca ?? buscaDaExecucao;
         pesquisaDoDia = r.pesquisa;
         // Guarda as notas novas com a assinatura dos dados que as geraram
         for (const a of r.saida.acoes) {
@@ -560,6 +566,7 @@ export async function executarAnalise(origem: "agendador" | "botao" | "manual" =
       const bruto = (err as Error).message ?? String(err);
       const motivo = /credit balance/i.test(bruto) ? "sem créditos na conta da Anthropic" : bruto;
       console.warn(`  IA indisponível, usando só o cálculo: ${motivo}`);
+      buscaDaExecucao = { modo, pesquisa: "ia_falhou", erro: motivoCurto(motivo) };
       // As notas guardadas continuam valendo, mesmo as de ativos cujos dados mudaram um pouco desde então
       for (const [t, n] of await notasGuardadasDaIa().catch(() => new Map<string, NotaDaIa>())) if (!reaproveitadas.has(t)) reaproveitadas.set(t, n);
       ia = decisaoPorCalculo(
@@ -705,6 +712,9 @@ export type Execucao = {
   economia_brl: number | null; // quanto deixou de gastar (notas reaproveitadas + lote)
   economia_mes_brl: number;
   modo: ModoIa;
+  /** Modo em que a última análise rodou de fato (null em análises antigas, de antes de gravar o modo). */
+  modo_usado: ModoIa | null;
+  busca: RelatorioBusca | null;
 };
 
 /** Intervalo mínimo entre duas análises disparadas pelo botão. */
@@ -735,7 +745,7 @@ export async function ultimaExecucao(): Promise<Execucao | null> {
   await fecharTravadas();
   const [e] = await query<Execucao>(
     `select id, origem, status, etapa,
-            inicio::text, fim::text, erro, custo_usd * coalesce(dolar, ${DOLAR_PADRAO}) as custo_brl,
+            inicio::text, fim::text, erro, modo as modo_usado, busca, custo_usd * coalesce(dolar, ${DOLAR_PADRAO}) as custo_brl,
             (select coalesce(sum(custo_usd * coalesce(dolar, ${DOLAR_PADRAO})), 0)
                from execucoes where inicio >= date_trunc('month', now())) as custo_mes_brl,
             economia_usd * coalesce(dolar, ${DOLAR_PADRAO}) as economia_brl,
@@ -792,19 +802,23 @@ export async function rodarAnalise(origem: "agendador" | "botao" | "manual", for
   const termino = executarAnalise(origem, forcarModo)
     .then(() =>
       (async () =>
-        query("update execucoes set status = 'ok', fim = now(), custo_usd = $2, modelo = $3, dolar = $4, economia_usd = $5 where id = $1", [
+        query("update execucoes set status = 'ok', fim = now(), custo_usd = $2, modelo = $3, dolar = $4, economia_usd = $5, modo = $6, busca = $7 where id = $1", [
           reserva.id,
           custoDaExecucao?.usd ?? 0,
           custoDaExecucao?.modelo ?? null,
           custoDaExecucao?.usd || economiaDaExecucao ? await cotacaoDolar().catch(() => null) : null,
           economiaDaExecucao || null,
+          buscaDaExecucao?.modo ?? forcarModo ?? null,
+          buscaDaExecucao ? JSON.stringify(buscaDaExecucao) : null,
         ]))(),
     )
     .catch(async (err) => {
       console.error("Falha na análise:", err);
-      await query("update execucoes set status = 'erro', fim = now(), erro = $2 where id = $1", [
+      await query("update execucoes set status = 'erro', fim = now(), erro = $2, modo = $3, busca = $4 where id = $1", [
         reserva.id,
         String((err as Error)?.message ?? err).slice(0, 1000),
+        buscaDaExecucao?.modo ?? forcarModo ?? null,
+        buscaDaExecucao ? JSON.stringify(buscaDaExecucao) : null,
       ]);
     })
     .finally(() => {
