@@ -248,20 +248,21 @@ function decisaoPorCalculo(
 ): SaidaIa {
   const ordem = [...linhas].sort((a, b) => b.score_sem_ia - a.score_sem_ia);
   const boas = ordem.filter((l) => (l.margem ?? -1) > 0 && (l.qualidade ?? 0) >= 6);
-  const cart = boas.find((l) => l.na_carteira) ?? ordem.find((l) => l.na_carteira) ?? ordem[0];
+  // Na carteira, só ativos que você tem: se nenhum está abaixo do teto, o mais próximo da carteira (nunca um de fora)
+  const cart = boas.find((l) => l.na_carteira) ?? ordem.find((l) => l.na_carteira);
   const geral = boas[0] ?? ordem[0];
-  const porque = (l: typeof cart) =>
+  const porque = (l: typeof cart, onde: string) =>
     l
-      ? `Maior nota do cálculo (${l.score_sem_ia}): margem de ${Math.round((l.margem ?? 0) * 100)}% até o preço teto e qualidade ${l.qualidade ?? "—"}.` +
-        ((l.margem ?? -1) > 0 && (l.qualidade ?? 0) >= 6 ? "" : " Nenhum ativo cumpre todas as regras hoje; este é o mais próximo.")
+      ? `Maior nota do cálculo${onde ? ` entre ${onde}` : ""} (${l.score_sem_ia}): margem de ${Math.round((l.margem ?? 0) * 100)}% até o preço teto e qualidade ${l.qualidade ?? "—"}.` +
+        ((l.margem ?? -1) > 0 && (l.qualidade ?? 0) >= 6 ? "" : ` Nenhum ativo${onde ? ` da sua carteira` : ""} cumpre todas as regras hoje; este é o mais próximo.`)
       : "";
   return {
     contexto_mercado: contexto,
     acoes: [],
     acao_do_dia_carteira: cart?.ticker ?? "",
-    justificativa_carteira: porque(cart),
+    justificativa_carteira: cart ? porque(cart, "os seus ativos") : "Sua carteira ainda não tem ações nem FIIs analisados.",
     acao_do_dia_geral: geral?.ticker ?? "",
-    justificativa_geral: porque(geral),
+    justificativa_geral: porque(geral, ""),
     revisao: null,
   };
 }
@@ -567,6 +568,16 @@ export async function executarAnalise(origem: "agendador" | "botao" | "manual" =
       );
       ia.acoes = [...reaproveitadas.values()];
     }
+  }
+  // A "melhor compra na sua carteira" tem de ser um ativo da carteira. A IA às vezes devolve um de fora (por exemplo
+  // quando só ativos de fora mudaram e foram para ela, ou quando nenhum da carteira está abaixo do teto): aí a escolha
+  // e o texto saem do cálculo, só entre os ativos da carteira, com as notas que a IA deu.
+  if (!minha.has(ia.acao_do_dia_carteira.toUpperCase())) {
+    const notas = new Map<string, NotaDaIa>(ia.acoes.map((a) => [a.ticker.toUpperCase(), a]));
+    const calc = decisaoPorCalculo(comNotaReaproveitada(linhas, notas, balancear), "");
+    if (ia.acao_do_dia_carteira) console.log(`  A IA escolheu ${ia.acao_do_dia_carteira} para a carteira, mas ele não está nela; usando ${calc.acao_do_dia_carteira || "nenhum"}.`);
+    ia.acao_do_dia_carteira = calc.acao_do_dia_carteira;
+    ia.justificativa_carteira = calc.justificativa_carteira;
   }
   custoDaExecucao = custo;
   const porTicker = new Map(ia.acoes.map((a) => [a.ticker.toUpperCase(), a]));

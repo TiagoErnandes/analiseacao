@@ -98,7 +98,9 @@ export async function carregarPainel(usuario: Usuario) {
     : [];
   const porTicker = new Map(analises.map((a) => [a.ticker, a]));
   let rel = relDia;
-  if (rel && !usuario.admin) {
+  // A escolha da IA só vale para quem tem o ativo: se não está na carteira de quem está vendo, sai do cálculo
+  const meus = new Set(carteira.filter((c) => c.tipo !== "renda_fixa").map((c) => c.ticker.toUpperCase()));
+  if (rel && !(usuario.admin && meus.has((rel.acao_do_dia_carteira ?? "").toUpperCase()))) {
     const m = melhorDaCarteira(analises);
     rel = { ...rel, acao_do_dia_carteira: m?.ticker ?? null, justificativa_carteira: m?.justificativa ?? "Sua carteira ainda está vazia. Lance a primeira compra na página Carteira." };
   }
