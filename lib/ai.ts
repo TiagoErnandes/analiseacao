@@ -37,6 +37,8 @@ const PRECO_BUSCA = 10 / 1000;
 /** Modelos tentados em ordem (o Google desativa os antigos para contas novas). GEMINI_MODEL fixa um. */
 const MODELOS_GEMINI = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : [MODELO_GEMINI_PADRAO, "gemini-3.6-flash", "gemini-3.5-flash-lite"];
 let modeloGemini = MODELOS_GEMINI[0];
+/** 429 do Google que não passa esperando: projeto sem faturamento ou com cota zerada ("check your plan and billing details"). */
+const SEM_FATURAMENTO = /plan and billing|billing details|limit:\s*0\b/i;
 /** Ativos por chamada na decisão do Gemini (as partes vão em paralelo). */
 const GEMINI_POR_CHAMADA = 20;
 /** O que a IA deve priorizar em cada estratégia da carteira. */
@@ -231,7 +233,7 @@ export async function gemini(
       const sobrecarga = (s: number) => s === 500 || s === 502 || s === 503 || s === 504;
       for (let tentativa = 0; (resp.status === 429 || sobrecarga(resp.status)) && tentativa < 3; tentativa++) {
         const corpoErro = await resp.clone().text();
-        if (resp.status === 429 && /PerDay|per day/i.test(corpoErro)) break;
+        if (resp.status === 429 && (/PerDay|per day/i.test(corpoErro) || SEM_FATURAMENTO.test(corpoErro))) break;
         const pedido = Number(corpoErro.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/)?.[1]);
         const espera = Math.min(Number.isFinite(pedido) && pedido > 0 ? pedido * 1000 + 1000 : [15_000, 30_000, 60_000][tentativa], 90_000);
         const motivo = resp.status === 429 ? `limite por minuto (chave ${opcoes.paga ? "paga" : "grátis"})` : `Google sobrecarregado (HTTP ${resp.status})`;
@@ -240,10 +242,17 @@ export async function gemini(
         resp = await pedir();
       }
       if (!resp.ok) {
-        const corpo = (await resp.text()).slice(0, 300);
+        const corpoTodo = await resp.text();
+        const corpo = corpoTodo.slice(0, 300);
         const motivo429 = opcoes.paga ? " (limite da chave paga)" : " (limite grátis)";
         ultimoErro = new Error(`Gemini ${modelo} HTTP ${resp.status}${resp.status === 429 ? motivo429 : ""}: ${corpo}`);
         if (resp.status === 404) break; // modelo desativado: próximo modelo
+        if (resp.status === 429 && opcoes.buscar && SEM_FATURAMENTO.test(corpoTodo)) {
+          // A Busca Google é recusada pelo projeto inteiro (faturamento inativo ou cota de busca zerada): os outros modelos dão o mesmo erro
+          throw new Error(
+            `Busca Google recusada pela chave ${nomeChave} (HTTP 429: sem cota ou faturamento no projeto do Google; veja ai.dev/rate-limit). Seguindo sem notícias.`,
+          );
+        }
         if (resp.status === 429) {
           semCota = true;
           console.warn(`  Gemini ${modelo}: cota do dia acabou; tentando o próximo modelo.`);
@@ -454,7 +463,7 @@ Responda em tópicos curtos: um de cenário e um por ticker com novidade (com da
       pesquisaPor = `Gemini (${modeloGemini}, ${r.partesOk} de ${r.partes} partes, ${r.entrada} tokens de entrada, ${r.saida} de saída)`;
       await opcoes.salvarPesquisa?.(pesquisa, pesquisaPor);
     }
-    for (const e of r.erros) console.warn(`  Pesquisa com Gemini falhou em uma parte: ${e}`);
+    for (const e of new Set(r.erros)) console.warn(`  Pesquisa com Gemini falhou em uma parte: ${e}`);
   }
   if (cfg.buscas > 0 && !pesquisa) {
     const r = await chamar(
