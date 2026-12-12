@@ -36,6 +36,8 @@ type Coluna = { id: string; rotulo: string; valor: (a: Linha) => number | null; 
 
 const lpaMedio = (a: Analise) => a.lpa_medio ?? (typeof a.indicadores?.lpaMedio === "number" ? (a.indicadores.lpaMedio as number) : null);
 
+const plVsSetor = (a: Analise) => (a.preco && a.lpa && a.lpa > 0 && a.pl_setor ? a.preco / a.lpa / a.pl_setor - 1 : null);
+
 const COLUNAS: Coluna[] = [
   { id: "preco", rotulo: "Cotação", valor: (a) => a.preco, alinhar: "right" },
   { id: "teto", rotulo: "Preço teto", valor: (a) => a.preco_teto, alinhar: "right", dica: "Ações: método escolhido" },
@@ -47,6 +49,7 @@ const COLUNAS: Coluna[] = [
   { id: "dpa", rotulo: "DPA 12m", valor: (a) => a.dpa_12m, alinhar: "right", dica: "Dividendo por ação dos últimos 12 meses" },
   { id: "dpamedio", rotulo: "DPA 5a", valor: (a) => a.dpa_medio, alinhar: "right", dica: "Dividendo médio por ação dos últimos 5 anos (o Bazin usa o menor entre ele e o de 12 meses)" },
   { id: "pl", rotulo: "P/L", valor: (a) => (a.preco && a.lpa && a.lpa > 0 ? a.preco / a.lpa : null), alinhar: "right" },
+  { id: "plsetor", rotulo: "P/L × setor", valor: (a) => plVsSetor(a), alinhar: "right", dica: "P/L da ação contra o P/L mediano das empresas do mesmo setor (CVM). Negativo: mais barata que os pares" },
   { id: "pvp", rotulo: "P/VP", valor: (a) => (a.preco && a.vpa && a.vpa > 0 ? a.preco / a.vpa : null), alinhar: "right" },
   { id: "roe", rotulo: "ROE", valor: (a) => a.roe, alinhar: "right" },
   { id: "divida", rotulo: "Dív./PL", valor: (a) => a.divida ?? null, alinhar: "right", dica: "Dívida bruta ÷ patrimônio (Fundamentus; bancos não têm)" },
@@ -59,7 +62,7 @@ type Visao = "essencial" | "dividendos" | "valuation" | "completa";
 const VISOES: { id: Visao; rotulo: string; colunas: string[] }[] = [
   { id: "essencial", rotulo: "Essencial", colunas: ["preco", "teto", "margem", "rank", "lucro10", "div10", "dy", "roe"] },
   { id: "dividendos", rotulo: "Dividendos", colunas: ["preco", "teto", "margem", "rank", "dy", "dpa", "dpamedio", "div10", "lucro10"] },
-  { id: "valuation", rotulo: "Valuation", colunas: ["preco", "teto", "margem", "rank", "pl", "pvp", "roe", "divida", "cresc"] },
+  { id: "valuation", rotulo: "Valuation", colunas: ["preco", "teto", "margem", "rank", "pl", "plsetor", "pvp", "roe", "divida", "cresc"] },
   { id: "completa", rotulo: "Completa", colunas: COLUNAS.map((c) => c.id) },
 ];
 const ehVisao = (v: unknown): v is Visao => VISOES.some((x) => x.id === v);
@@ -208,6 +211,11 @@ export function TabelaRanking({
       case "dpa": return brl(a.dpa_12m);
       case "dpamedio": return brl(a.dpa_medio);
       case "pl": case "pvp": case "divida": return num(COLUNAS.find((c) => c.id === id)!.valor(a));
+      case "plsetor": {
+        const v = plVsSetor(a);
+        if (v == null) return <span className="text-fraco">—</span>;
+        return <span className={v < 0 ? "text-alta" : "text-baixa"} title={`P/L mediano do setor: ${num(a.pl_setor)}`}>{`${Math.round(Math.abs(v) * 100)}% ${v < 0 ? "abaixo" : "acima"}`}</span>;
+      }
       case "roe": return pct(a.roe);
       case "cresc": return a.constancia?.crescimentoLucro == null ? <span className="text-fraco">—</span> : <Variacao v={a.constancia.crescimentoLucro} />;
       case "qualidade": return <Nota v={a.qualidade} />;

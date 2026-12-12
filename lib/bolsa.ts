@@ -6,6 +6,7 @@ import { col, tabelaFundamentus, type Linha } from "./garimpo";
 import { calcularIndicadores, mediasPorAcao, YIELD_MINIMO_BAZIN } from "./valuation";
 import { BOA_EMPRESA, motivosConstancia } from "./boaEmpresa";
 import { dadosCvmPorTicker, type DadosCvm } from "./cvm";
+import { plMedianoPorSetor } from "./escolha";
 
 /** Ações, units e preferenciais da B3 (ex.: PETR4, TAEE11). */
 const TICKER_ACAO = /^[A-Z]{4}\d{1,2}$/;
@@ -21,6 +22,8 @@ export type LinhaBolsa = {
   margemLiquida?: number | null;
   divida?: number | null; // dívida bruta ÷ patrimônio
   patrimonio?: number | null; // patrimônio líquido, em R$
+  evEbitda?: number | null;
+  roic?: number | null;
 };
 
 /** Lê uma linha da tabela de ações do Fundamentus. Sem cotação ou sem negócio nos últimos 2 meses: fica de fora. */
@@ -33,6 +36,7 @@ export function lerLinhaBolsa(l: Linha): LinhaBolsa | null {
     ticker, preco, liquidez,
     pl: col(l, /^P\/L$/i), pvp: col(l, /^P\/VP$/i), dy: col(l, /div\.?\s*yield/i), roe: col(l, /^ROE$/i),
     margemLiquida: col(l, /^mrg\.?\s*l.{1,2}q/i), divida: col(l, /^d.{1,2}v\.?\s*brut/i), patrimonio: col(l, /^patrim/i),
+    evEbitda: col(l, /^EV\s*\/\s*EBITDA$/i), roic: col(l, /^ROIC$/i),
   };
 }
 
@@ -135,6 +139,14 @@ export async function comTodaABolsa(analises: Analise[], data: string, exigido?:
   const cvm = await dadosCvmPorTicker().catch(() => new Map<string, DadosCvm>());
   const usar = [...cvm.values()].some((c) => c.constancia);
   const ja = new Set(analises.map((a) => a.ticker));
+  // P/L mediano de cada setor (uma ação por empresa, com liquidez), para mostrar se a ação está mais barata que os pares
+  const plSetor = plMedianoPorSetor(
+    linhas.map((b) => ({ ticker: b.ticker, empresa: cvm.get(b.ticker)?.cdCvm ?? null, setor: cvm.get(b.ticker)?.setor ?? null, liquidez: b.liquidez, pl: b.pl })),
+  );
+  const comSetor = (a: Analise): Analise => {
+    const s = cvm.get(a.ticker)?.setor;
+    return (a.tipo ?? "acao") === "acao" && s ? { ...a, pl_setor: plSetor.get(s) ?? null } : a;
+  };
   return [
     ...analises.map((a) => {
       const b = porTicker.get(a.ticker);
@@ -152,5 +164,5 @@ export async function comTodaABolsa(analises: Analise[], data: string, exigido?:
       };
     }),
     ...linhas.filter((b) => !ja.has(b.ticker)).map((b) => analiseDaBolsa(b, data, exigido, cvm.get(b.ticker), usar)),
-  ];
+  ].map(comSetor);
 }
