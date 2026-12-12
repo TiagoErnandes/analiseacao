@@ -22,6 +22,8 @@ import { PrecoAlvo } from "./PrecoAlvo";
 import { celularConfigurado, emailConfigurado, precoAlvoDe } from "@/lib/precoAlvo";
 import { analisarAvulso } from "@/lib/analise";
 import { Dica } from "../../ui";
+import { dadosEscolha } from "@/lib/escolhaDados";
+import { ChecklistCompra, HistoricoMultiplosCartao, SetorCartao } from "./Escolha";
 
 export const dynamic = "force-dynamic";
 
@@ -64,7 +66,8 @@ export default async function AcaoPage({ params }: Params) {
     ? (await query<{ ativo: boolean }>("select ativo from universo where ticker = $1", [ticker]).catch(() => []))[0]?.ativo === true
     : true;
 
-  const [historico, exigido, alvo, compras] = await Promise.all([
+  const ehAcaoB3 = (a.tipo ?? "acao") === "acao" && (a.moeda ?? "BRL") === "BRL";
+  const [historico, exigido, alvo, compras, escolha] = await Promise.all([
     historicoDe(ticker),
     yieldAtual(),
     precoAlvoDe(usuario.id, ticker).catch(() => null),
@@ -75,6 +78,8 @@ export default async function AcaoPage({ params }: Params) {
          from operacoes where usuario_id is not distinct from $1 and ticker = $2 and tipo = 'C' order by data, id`,
       [usuario.id, ticker],
     ).catch(() => []),
+    // Checklist de compra, comparação com o setor e P/L de costume (só ações da B3)
+    ehAcaoB3 ? dadosEscolha(a).catch((e) => (console.warn(`Escolha ${ticker}: ${(e as Error).message}`), null)) : null,
   ]);
   const yAcao = pct(exigido.acao, 1);
   const yFii = pct(exigido.fii, 1);
@@ -111,9 +116,11 @@ export default async function AcaoPage({ params }: Params) {
   const moeda = a.moeda ?? "BRL";
   const temConstancia = tipo === "acao" || tipo === "fii";
   const secoes = [
+    ...(escolha ? [{ id: "checklist", rotulo: "Checklist" }] : []),
     { id: "grafico", rotulo: "Gráfico" },
     { id: "valuation", rotulo: "Preço teto e IA" },
     { id: "indicadores", rotulo: "Indicadores" },
+    ...(escolha ? [{ id: "setor", rotulo: "Setor" }, { id: "multiplos", rotulo: "P/L de costume" }] : []),
     ...(temConstancia ? [{ id: "dividendos", rotulo: tipo === "fii" ? "Rendimentos" : "Lucros e dividendos" }] : []),
     ...(pos ? [{ id: "posicao", rotulo: "Minha posição" }] : []),
     ...(avulso ? [] : [{ id: "historico", rotulo: "Histórico" }]),
@@ -191,6 +198,8 @@ export default async function AcaoPage({ params }: Params) {
           </a>
         ))}
       </nav>
+
+      {escolha && <ChecklistCompra c={escolha.checklist} />}
 
       <Cartao titulo={`Cotação de ${a.ticker}`} id="grafico">
         <GraficoCotacao ticker={a.ticker} tipo={tipo} moeda={moeda} teto={a.preco_teto} precoMedio={pos?.preco_medio ?? null}
@@ -341,6 +350,13 @@ export default async function AcaoPage({ params }: Params) {
           <Indicador rotulo="Score" valor={a.score ?? "—"} />
         </div>
       </Cartao>
+
+      {escolha && (
+        <section className="grid gap-4 xl:grid-cols-2">
+          <SetorCartao s={escolha.setor} />
+          <HistoricoMultiplosCartao h={escolha.historico} />
+        </section>
+      )}
 
       {temConstancia && (
         <div id="dividendos" className="scroll-mt-32">
