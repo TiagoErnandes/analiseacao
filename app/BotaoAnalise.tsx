@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 import { atualizarSoPrecos, iniciarAnalise, salvarModoIa } from "./analise-actions";
 import { MODOS, type ModoIa } from "@/lib/modos";
+import type { RelatorioBusca } from "@/lib/ai";
+import { StatusBusca } from "./StatusBusca";
 
 type Props = {
   status: "rodando" | "ok" | "erro" | null;
@@ -14,6 +16,9 @@ type Props = {
   custo: number | null;
   custoMes: number;
   economiaMes?: number;
+  /** Modo em que a última análise rodou e o que houve com a Busca Google / chave paga (null em análises antigas). */
+  modoUsado?: ModoIa | null;
+  busca?: RelatorioBusca | null;
   /** Outras contas: sem escolha de modo, sempre a análise grátis (Gemini), e sem mostrar custos. */
   somenteGratis?: boolean;
 };
@@ -23,7 +28,10 @@ const reais = (v: number) => `R$ ${v.toFixed(2).replace(".", ",")}`;
 const hora = (iso: string) =>
   new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" });
 
-export function BotaoAnalise({ status, inicio, erro, etapa, modo, custo, custoMes, economiaMes = 0, somenteGratis = false }: Props) {
+export function BotaoAnalise({ status, inicio, erro, etapa, modo, custo, custoMes, economiaMes = 0, modoUsado = null, busca = null, somenteGratis = false }: Props) {
+  const nomeModoUsado = MODOS.find((m) => m.id === modoUsado)?.nome;
+  // No Gemini o custo é estimado pelos tokens (o Google não devolve o valor cobrado)
+  const estimado = modoUsado === "gemini_busca";
   const [modoAtual, setModo] = useState<ModoIa>(modo);
   const [, startSalvar] = useTransition();
   const info = MODOS.find((m) => m.id === modoAtual);
@@ -107,10 +115,11 @@ export function BotaoAnalise({ status, inicio, erro, etapa, modo, custo, custoMe
             : inicio
               ? somenteGratis
                 ? `Última análise: ${hora(inicio)} · roda sozinha às 7h em dias úteis`
-                : `Última análise: ${hora(inicio)}${custo != null ? ` · custou ${reais(custo)}` : ""} · no mês ${reais(custoMes)}` +
+                : `Última análise: ${hora(inicio)}${nomeModoUsado ? ` (${nomeModoUsado})` : ""}${custo != null ? ` · custou ${estimado ? "≈ " : ""}${reais(custo)}` : ""} · no mês ${reais(custoMes)}` +
                   (economiaMes >= 0.005 ? ` · economizou ${reais(economiaMes)}` : "")
               : "Nenhuma análise ainda."}
       </p>
+      {!somenteGratis && !rodando && inicio && busca && <StatusBusca busca={busca} custoBrl={custo} />}
     </div>
   );
 }

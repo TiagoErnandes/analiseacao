@@ -96,6 +96,8 @@ export default async function Painel() {
       custo={exec?.custo_brl ?? null}
       custoMes={exec?.custo_mes_brl ?? 0}
       economiaMes={exec?.economia_mes_brl ?? 0}
+      modoUsado={exec?.modo_usado ?? null}
+      busca={exec?.busca ?? null}
     />
   );
 
