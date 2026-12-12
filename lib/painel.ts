@@ -5,6 +5,7 @@ import { margem as margemAte, scoreFinal, tetoPorMetodo, type MetodoTeto } from 
 import { query, type Analise, type Carteira, type Relatorio } from "./db";
 import { infoTipo } from "./tipos";
 import { proventosRecebidos } from "./proventos";
+import { agendaProventos } from "./agenda";
 import { compararDesde } from "./indices";
 import type { Usuario } from "./auth";
 import { liquidoEstimado, precosRendaFixa } from "./rendafixa";
@@ -126,7 +127,13 @@ export async function carregarPainel(usuario: Usuario) {
     };
   });
   const patrimonio = base.reduce((s, p) => s + p.valor, 0);
-  const recebidos = await proventosRecebidos(base.map((p) => ({ ticker: p.ticker, quantidade: p.quantidade, cambio: p.cambio, desde: p.desde })), usuario.id);
+  const [recebidos, agenda] = await Promise.all([
+    proventosRecebidos(base.map((p) => ({ ticker: p.ticker, quantidade: p.quantidade, cambio: p.cambio, desde: p.desde })), usuario.id),
+    agendaProventos(
+      base.map((p) => ({ ticker: p.ticker, tipo: p.a?.tipo ?? p.tipo ?? "acao", quantidade: p.quantidade, cambio: p.cambio, desde: p.desde })),
+      usuario.id,
+    ).catch(() => ({ itens: [], aReceber: 0, anunciado: 0, porMes: [], retencao10: 0 })),
+  ]);
   const posicoes: Posicao[] = base.map((p) => ({
     ...p,
     peso: patrimonio > 0 ? p.valor / patrimonio : null,
@@ -159,19 +166,21 @@ export async function carregarPainel(usuario: Usuario) {
     setores.set(s, (setores.get(s) ?? 0) + p.valor);
   }
 
-  const classes = new Map<string, number>();
+  const classes = new Map<string, number>(); // por tipo (acao, fii, renda_fixa...)
   for (const p of posicoes) {
-    const c = infoTipo(p.a?.tipo ?? p.tipo ?? "acao")?.nome ?? "Ações";
+    const c = infoTipo(p.a?.tipo ?? p.tipo ?? "acao")?.id ?? "acao";
     classes.set(c, (classes.get(c) ?? 0) + p.valor);
   }
+  const metasClasse = await lerMetasClasse(usuario.id);
 
   return {
     exec,
     modo: await modoIa(),
     estrategia,
     metodoTeto,
+    metasClasse,
     classes: [...classes.keys()]
-      .map((nome) => ({ nome, valor: classes.get(nome) ?? 0, peso: patrimonio > 0 ? (classes.get(nome) ?? 0) / patrimonio : 0 }))
+      .map((id) => ({ id, nome: infoTipo(id)?.nome ?? id, valor: classes.get(id) ?? 0, peso: patrimonio > 0 ? (classes.get(id) ?? 0) / patrimonio : 0 }))
       .filter((c) => c.valor > 0)
       .sort((x, y) => y.valor - x.valor),
     rel: rel ?? null,
@@ -181,6 +190,7 @@ export async function carregarPainel(usuario: Usuario) {
     evolucao,
     comparativo,
     proventosPorMes: recebidos.porMes,
+    agenda,
     rentMensal,
     resumo: {
       patrimonio,
@@ -239,4 +249,18 @@ function rentabilidade12m(
   if (!base) return { valor: agora - 1, desde: null };
   const antes = (base.patrimonio + (recebidos.total - recebidos.ultimos12m)) / base.investido;
   return { valor: agora / antes - 1, desde: base.data };
+}
+
+/** Metas de alocação por classe (fração de 0 a 1 por tipo de ativo), escolhidas por cada pessoa no painel. */
+export async function lerMetasClasse(usuarioId: number | null): Promise<Record<string, number>> {
+  const [r] = await query<{ valor: string }>(
+    "select valor from config_usuario where usuario_id is not distinct from $1 and chave = 'metas_classe'",
+    [usuarioId],
+  ).catch(() => []);
+  try {
+    const m = r ? (JSON.parse(r.valor) as Record<string, number>) : {};
+    return Object.fromEntries(Object.entries(m).filter(([k, v]) => infoTipo(k) && Number.isFinite(v) && v >= 0));
+  } catch {
+    return {};
+  }
 }

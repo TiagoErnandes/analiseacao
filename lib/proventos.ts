@@ -4,6 +4,7 @@
 // O valor é o líquido: JCP tem IR retido na fonte (15% até 2025, 17,5% a partir de 2026); dividendos são isentos.
 import { CLASSE } from "./cvm";
 import { query } from "./db";
+import { eventosDe, fatorDepoisDe } from "./eventos";
 
 /** Feriados em que a B3 não abre (nacionais, Carnaval, Sexta-feira Santa, Corpus Christi, 24/12 e 31/12). */
 function feriadosB3(ano: number): Set<string> {
@@ -59,7 +60,7 @@ export async function proventosRecebidos(
   if (posicoes.length === 0) return { total: 0, ultimos12m: 0, porTicker, porMes };
   const tickers = posicoes.map((p) => p.ticker);
   const emissores = [...new Set(tickers.map((t) => `b3:${t.slice(0, 4).toUpperCase()}`))];
-  const [ops, divs, b3] = await Promise.all([
+  const [ops, divs, b3, eventos] = await Promise.all([
     query<Op>("select ticker, data::text, tipo, quantidade from operacoes where ticker = any($1) and usuario_id is not distinct from $2 order by data, id",
       [tickers, usuarioId],),
     query<{ ticker: string; data: string; valor: number }>(
@@ -71,6 +72,7 @@ export async function proventosRecebidos(
       "select chave, dados from cache_fontes where chave = any($1)",
       [emissores],
     ).catch(() => []),
+    eventosDe(tickers),
   ]);
   const anunciados = new Map(b3.map((c) => [c.chave.slice(3), c.dados?.proventos ?? []]));
   // Parte do provento que fica com você depois do IR (1 = isento)
@@ -92,7 +94,11 @@ export async function proventosRecebidos(
   let total = 0;
   let ultimos12m = 0;
   for (const p of posicoes) {
-    const minhas = ops.filter((o) => o.ticker === p.ticker);
+    // Tudo em cotas de hoje: compras antes de um desdobramento/bonificação valem mais cotas (o Yahoo já ajusta o dividendo por cota)
+    const evs = eventos.get(p.ticker) ?? [];
+    const minhas = ops
+      .filter((o) => o.ticker === p.ticker)
+      .map((o) => ({ ...o, quantidade: Number(o.quantidade) * fatorDepoisDe(evs, o.data) }));
     const liquido = minhas.reduce((s, o) => s + (o.tipo === "C" ? o.quantidade : -o.quantidade), 0);
     // A diferença entre a posição e os lançamentos entra como um lote inicial
     const lotes = [...minhas.map((o) => ({ data: o.data, qtd: o.tipo === "C" ? o.quantidade : -o.quantidade }))];

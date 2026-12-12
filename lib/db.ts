@@ -315,6 +315,30 @@ export async function migrar() {
     alter table carteira add column if not exists taxa_anual numeric;
     alter table carteira add column if not exists vencimento date;
     alter table carteira add column if not exists isento_ir boolean;
+    -- Desdobramento, grupamento e bonificação (Yahoo ou lançados à mão). fator = cotas novas por cota antiga
+    -- (2 = desdobramento 1:2, 0,1 = grupamento 10:1, 1,1 = bonificação de 10%). custo: R$ por cota bonificada (IR).
+    create table if not exists eventos_societarios (
+      ticker    text not null,
+      data_com  date not null,
+      tipo      text not null,
+      fator     numeric not null check (fator > 0),
+      custo     numeric,
+      origem    text not null default 'yahoo',
+      primary key (ticker, data_com)
+    );
+    -- Ajustes já feitos na carteira de cada pessoa (para não aplicar duas vezes e poder desfazer)
+    create table if not exists eventos_aplicados (
+      usuario_id   int references usuarios (id) on delete cascade,
+      ticker       text not null,
+      data_com     date not null,
+      qtd_antes    numeric not null,
+      pm_antes     numeric not null,
+      qtd_depois   numeric not null,
+      pm_depois    numeric not null,
+      desfeito     boolean not null default false,
+      aplicado_em  timestamptz not null default now()
+    );
+    create unique index if not exists eventos_aplicados_chave on eventos_aplicados (usuario_id, ticker, data_com) nulls not distinct;
     -- A estratégia e o início da carteira passam a ser de cada usuário (uma vez: os atuais ficam com a carteira original)
     with marca as (insert into config (chave, valor) values ('config_usuario_migrada', '1') on conflict (chave) do nothing returning 1)
     insert into config_usuario (usuario_id, chave, valor)

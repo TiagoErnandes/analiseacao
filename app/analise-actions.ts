@@ -121,3 +121,22 @@ export async function whatsappDesconectar() {
   const { desconectarEvolution } = await import("@/lib/whatsapp");
   await desconectarEvolution();
 }
+
+/** Metas por classe (ações, FIIs, renda fixa...), em fração de 0 a 1. Somam 100% ou ficam vazias (sem metas). */
+export async function salvarMetasClasse(metas: Record<string, number>): Promise<{ ok: boolean; mensagem: string }> {
+  const { infoTipo } = await import("@/lib/tipos");
+  const { id } = await usuarioOuErro();
+  const limpas = Object.fromEntries(
+    Object.entries(metas).filter(([k, v]) => infoTipo(k) && Number.isFinite(v) && v > 0).map(([k, v]) => [k, Math.round(v * 10000) / 10000]),
+  );
+  const soma = Object.values(limpas).reduce((s, v) => s + v, 0);
+  if (Object.keys(limpas).length > 0 && Math.abs(soma - 1) > 0.005) {
+    return { ok: false, mensagem: `As metas somam ${(soma * 100).toFixed(1).replace(".", ",")}%; ajuste para 100%.` };
+  }
+  await query(
+    "insert into config_usuario (usuario_id, chave, valor) values ($1, 'metas_classe', $2) on conflict (usuario_id, chave) do update set valor = excluded.valor",
+    [id, JSON.stringify(limpas)],
+  );
+  revalidatePath("/");
+  return { ok: true, mensagem: Object.keys(limpas).length ? "Metas salvas." : "Metas apagadas." };
+}

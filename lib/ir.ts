@@ -7,15 +7,21 @@
 // - Criptomoedas: isento se as vendas no mês somam até R$ 35 mil; acima, 15% (sem compensar prejuízo).
 // - Exterior (stocks, ETFs internacionais e REITs): 15% na declaração anual (Lei 14.754/2023), sem DARF mensal.
 // - IRRF "dedo-duro" de 0,005% sobre as vendas é descontado do imposto. DARF abaixo de R$ 10 fica para o mês seguinte.
+// - Day trade (compra e venda do mesmo ativo no mesmo dia): 20% sobre o lucro, sem isenção (as vendas não contam nos R$ 20 mil),
+//   prejuízo só compensa day trade e o IRRF de 1% sobre o resultado positivo do dia é descontado. Mesmo DARF (6015).
+// - Desdobramento, grupamento e bonificação (lib/eventos.ts) mudam a quantidade na data com; o custo total se mantém
+//   (bonificação soma o custo atribuído pela empresa às ações novas).
 import { migrar, query } from "./db";
+import { eventosDe, fatorDepoisDe, type Evento } from "./eventos";
 import { infoTipo, type Tipo } from "./tipos";
 
-export type Grupo = "acoes" | "comum" | "fii" | "cripto" | "exterior";
+export type Grupo = "acoes" | "comum" | "fii" | "cripto" | "exterior" | "daytrade";
 
 const ISENCAO_ACOES = 20_000;
 const ISENCAO_CRIPTO = 35_000;
 const DARF_MINIMO = 10;
 const IRRF_FONTE = 0.00005;
+const IRRF_DAY_TRADE = 0.01;
 
 type Op = {
   id: number;
@@ -59,6 +65,11 @@ export type Mes = {
   vendasCripto: number;
   lucroCripto: number;
   impostoCripto: number;
+  lucroDayTrade: number;
+  prejuizoDayTradeUsado: number;
+  prejuizoDayTradeFim: number;
+  impostoDayTrade: number; // 20%, antes do IRRF de 1%
+  irrfDayTrade: number;
   irrf: number;
   imposto: number; // devido no mês, já sem o IRRF
   darf: number; // a pagar (inclui o que ficou de meses abaixo de R$ 10)
@@ -84,6 +95,7 @@ export type Apuracao = {
   avisos: string[];
   prejuizoComum: number;
   prejuizoFii: number;
+  prejuizoDayTrade: number;
   anos: number[];
 };
 
@@ -143,6 +155,7 @@ async function refazer(usuarioId: number | null) {
     ),
   ]);
   const tickers = [...new Set([...ops.map((o) => o.ticker), ...carteira.map((c) => c.ticker)])];
+  const eventosSoc = await eventosDe(tickers);
   const analises = tickers.length
     ? await query<{ ticker: string; tipo: string; nome: string | null }>(
         "select distinct on (ticker) ticker, tipo, nome from analises where ticker = any($1) order by ticker, data desc",
@@ -178,25 +191,73 @@ async function refazer(usuarioId: number | null) {
     const tipo = tipoDe(ticker);
     const moeda = infoTipo(tipo)?.moeda ?? "BRL";
     const grupo = grupoDe(tipo);
-    const minhas = ops.filter((o) => o.ticker === ticker);
+    const evs = grupo && grupo !== "exterior" && grupo !== "cripto" ? (eventosSoc.get(ticker) ?? []) : [];
+    const brutas = ops.filter((o) => o.ticker === ticker);
     const c = daCarteira.get(ticker);
-    const liquido = minhas.reduce((s, o) => s + (o.tipo === "C" ? o.quantidade : -o.quantidade), 0);
+    // Em cotas de hoje (depois dos desdobramentos e bonificações), para comparar com a carteira
+    const liquido = brutas.reduce((s, o) => s + (o.tipo === "C" ? 1 : -1) * o.quantidade * fatorDepoisDe(evs, o.data), 0);
     // Cotas na carteira sem lançamento (cadastro à mão ou importação da posição): um lote antes de tudo
-    const inicial = c ? c.quantidade - liquido : 0;
+    const inicialHoje = c ? c.quantidade - liquido : 0;
     const pmReserva = c?.preco_medio ?? null;
     const lote: Lote = { quantidade: 0, pm: 0 };
     let estimado = false;
-    const eventos: { data: string; op: Op | null }[] = minhas.map((o) => ({ data: o.data, op: o }));
-    if (inicial > 1e-9) {
+
+    // Day trade: no dia com compra e venda, a quantidade casada sai à parte (20%); o que sobra segue como operação comum
+    const minhas: Op[] = [];
+    const porDia = new Map<string, Op[]>();
+    for (const o of brutas) porDia.set(o.data, [...(porDia.get(o.data) ?? []), o]);
+    for (const [dia, doDia] of porDia) {
+      const compras = doDia.filter((o) => o.tipo === "C");
+      const vendasDia = doDia.filter((o) => o.tipo === "V");
+      const podeDt = grupo === "acoes" || grupo === "comum" || grupo === "fii";
+      if (!podeDt || compras.length === 0 || vendasDia.length === 0) {
+        minhas.push(...doDia);
+        continue;
+      }
+      const qC = compras.reduce((s, o) => s + o.quantidade, 0);
+      const qV = vendasDia.reduce((s, o) => s + o.quantidade, 0);
+      const pmC = compras.reduce((s, o) => s + o.quantidade * o.preco + (o.custos ?? 0), 0) / qC; // com custos
+      const pV = vendasDia.reduce((s, o) => s + o.quantidade * o.preco, 0) / qV;
+      const custoV = vendasDia.reduce((s, o) => s + (o.custos ?? 0), 0) / qV;
+      const dt = Math.min(qC, qV);
+      vendas.push({
+        data: dia, ticker, tipo, grupo: "daytrade", quantidade: dt, valor: dt * pV, custo: dt * pmC,
+        lucro: dt * (pV - custoV - pmC), estimado: false, moeda,
+      });
+      const base = compras[0];
+      if (qC > dt) minhas.push({ ...base, tipo: "C", quantidade: qC - dt, preco: pmC, custos: 0 });
+      if (qV > dt) minhas.push({ ...vendasDia[0], tipo: "V", quantidade: qV - dt, preco: pV, custos: custoV * (qV - dt), preco_medio_venda: null });
+    }
+    minhas.sort((a, b) => a.data.localeCompare(b.data) || a.id - b.id);
+
+    // Linha do tempo: lote inicial, operações e, no fim do dia da data com, os eventos societários
+    const eventos: { data: string; op: Op | null; ev?: Evento }[] = minhas.map((o) => ({ data: o.data, op: o }));
+    let inicial = 0;
+    if (inicialHoje > 1e-9) {
       const dataInicial = [c!.desde, ...minhas.map((o) => o.data)].sort()[0];
+      inicial = inicialHoje / fatorDepoisDe(evs, dataInicial); // nas cotas daquele dia
       eventos.unshift({ data: dataInicial, op: null });
     }
+    for (const ev of evs) eventos.push({ data: ev.data_com, op: null, ev });
+    eventos.sort((a, b) => a.data.localeCompare(b.data) || Number(!!a.ev) - Number(!!b.ev));
 
     let e = 0;
     for (let ano = primeiroAno; ano <= anoAtual; ano++) {
       const limite = `${ano}-12-31`;
       for (; e < eventos.length && eventos[e].data <= limite; e++) {
-        const { op } = eventos[e];
+        const { op, ev } = eventos[e];
+        if (ev) {
+          if (lote.quantidade <= 0) continue;
+          const qtd = Math.floor(lote.quantidade * ev.fator + 1e-6); // frações vendidas em leilão pela empresa
+          const novas = Math.max(0, qtd - lote.quantidade);
+          const custoTotal = lote.quantidade * lote.pm + (ev.tipo === "BONIFICACAO" ? novas * (ev.custo ?? 0) : 0);
+          if (ev.tipo === "BONIFICACAO" && ev.custo == null && novas > 0) {
+            avisos.push(`${ticker}: bonificação em ${ev.data_com.split("-").reverse().join("/")} sem o custo por ação nova; contei custo zero. Informe na página Carteira.`);
+          }
+          lote.quantidade = qtd;
+          lote.pm = qtd > 0 ? custoTotal / qtd : 0;
+          continue;
+        }
         if (!op) {
           lote.pm = pmReserva ?? 0;
           lote.quantidade = inicial;
@@ -240,13 +301,8 @@ async function refazer(usuarioId: number | null) {
       }
     }
 
-    // Compra e venda do mesmo ativo no mesmo dia: pode ser day trade (20%), que aqui é tratado como operação comum
-    const dias = new Map<string, Set<string>>();
-    for (const o of minhas) dias.set(o.data, (dias.get(o.data) ?? new Set()).add(o.tipo));
-    for (const [d, t] of dias) {
-      if (t.size === 2) avisos.push(`${ticker} em ${d.split("-").reverse().join("/")}: compra e venda no mesmo dia (day trade paga 20% e tem DARF separado); aqui entrou como operação comum.`);
-    }
   }
+  vendas.sort((a, b) => a.data.localeCompare(b.data));
 
   return { vendas, fimDeAno, avisos, tipoDe, nomeDe: (t: string) => daAnalise.get(t)?.nome ?? null };
 }
@@ -263,6 +319,7 @@ export async function apurarIr(usuarioId: number | null): Promise<Apuracao> {
   const meses: Mes[] = [];
   let prejuizoComum = 0;
   let prejuizoFii = 0;
+  let prejuizoDt = 0;
   let pendente = 0; // imposto abaixo de R$ 10 que passa para o mês seguinte
 
   if (mensais.length) {
@@ -298,12 +355,26 @@ export async function apurarIr(usuarioId: number | null): Promise<Apuracao> {
       const lucroCripto = soma("cripto", "lucro");
       const impostoCripto = vendasCripto > ISENCAO_CRIPTO && lucroCripto > 0 ? lucroCripto * 0.15 : 0;
 
+      // Day trade: 20%, prejuízo só compensa day trade; IRRF de 1% sobre o resultado positivo de cada dia
+      const lucroDayTrade = soma("daytrade", "lucro");
+      let prejuizoDayTradeUsado = 0;
+      let tributavelDt = 0;
+      if (lucroDayTrade > 0) {
+        prejuizoDayTradeUsado = Math.min(prejuizoDt, lucroDayTrade);
+        tributavelDt = lucroDayTrade - prejuizoDayTradeUsado;
+        prejuizoDt -= prejuizoDayTradeUsado;
+      } else prejuizoDt += -lucroDayTrade;
+      const positivoPorDia = new Map<string, number>();
+      for (const v of doMes.filter((x) => x.grupo === "daytrade")) positivoPorDia.set(v.data, (positivoPorDia.get(v.data) ?? 0) + v.lucro);
+      const irrfDayTrade = [...positivoPorDia.values()].reduce((s, l) => s + Math.max(0, l) * IRRF_DAY_TRADE, 0);
+      const impostoDayTrade = tributavelDt * 0.2;
+
       const impostoComum = tributavelComum * 0.15;
       const impostoFii = tributavelFii * 0.2;
       // Dedo-duro: retido pela corretora nas vendas tributáveis em bolsa (dispensado abaixo de R$ 1)
       const vendasBolsa = (isentoAcoes ? 0 : vendasAcoes) + soma("comum", "valor") + soma("fii", "valor");
       const irrf = vendasBolsa * IRRF_FONTE >= 1 ? vendasBolsa * IRRF_FONTE : 0;
-      const imposto = Math.max(0, impostoComum + impostoFii - irrf) + impostoCripto;
+      const imposto = Math.max(0, impostoComum + impostoFii + impostoDayTrade - irrf - irrfDayTrade) + impostoCripto;
       const acumulado = imposto + pendente;
       const darf = acumulado >= DARF_MINIMO ? acumulado : 0;
       pendente = acumulado >= DARF_MINIMO ? 0 : acumulado;
@@ -312,6 +383,7 @@ export async function apurarIr(usuarioId: number | null): Promise<Apuracao> {
         meses.push({
           mes, vendasAcoes, lucroAcoes, isentoAcoes, lucroComum, baseComum, prejuizoComumUsado, prejuizoComumFim: prejuizoComum,
           impostoComum, lucroFii, prejuizoFiiUsado, prejuizoFiiFim: prejuizoFii, impostoFii, vendasCripto, lucroCripto, impostoCripto,
+          lucroDayTrade, prejuizoDayTradeUsado, prejuizoDayTradeFim: prejuizoDt, impostoDayTrade, irrfDayTrade,
           irrf, imposto, darf, vencimento: darf > 0 ? vencimentoDarf(mes) : null, vendas: doMes,
         });
       }
@@ -320,7 +392,7 @@ export async function apurarIr(usuarioId: number | null): Promise<Apuracao> {
   if (pendente > 0) avisos.push(`R$ ${pendente.toFixed(2).replace(".", ",")} de imposto ficaram abaixo do mínimo do DARF (R$ 10) e somam no próximo mês com imposto.`);
 
   const anos = [...new Set([...fimDeAno.keys(), ...vendas.map((v) => Number(v.data.slice(0, 4)))])].sort((a, b) => b - a);
-  return { meses: meses.reverse(), vendas, avisos: [...new Set(avisos)], prejuizoComum, prejuizoFii, anos };
+  return { meses: meses.reverse(), vendas, avisos: [...new Set(avisos)], prejuizoComum, prejuizoFii, prejuizoDayTrade: prejuizoDt, anos };
 }
 
 /** Posição em 31/12 de `ano` e do ano anterior, com o custo de aquisição, para a ficha "Bens e Direitos". */
