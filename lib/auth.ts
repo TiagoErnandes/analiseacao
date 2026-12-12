@@ -144,7 +144,7 @@ export async function entrar(perfil: PerfilGoogle): Promise<{ token: string; don
       const { rows: adm } = await client.query("select 1 from usuarios where admin limit 1");
       if (adm.length === 0 && (!adminEmail || adminEmail === perfil.email)) {
         await client.query("update usuarios set admin = true where id = $1", [u.id]);
-        for (const t of ["carteira", "operacoes", "patrimonio_diario", "config_usuario"]) {
+        for (const t of ["carteira", "operacoes", "patrimonio_diario", "config_usuario", "eventos_aplicados"]) {
           await client.query(`update ${t} set usuario_id = $1 where usuario_id is null`, [u.id]);
         }
         dono = true;

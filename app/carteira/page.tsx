@@ -16,6 +16,8 @@ import { FormRendaFixa, MovimentoRendaFixa } from "./RendaFixa";
 import { descreverTaxa } from "@/lib/rendafixaInfo";
 import { logoRendaFixa } from "@/lib/instituicoes";
 import { exigirUsuario } from "@/lib/auth";
+import { descreverEvento, eventosDaCarteira } from "@/lib/eventos";
+import { Eventos } from "./Eventos";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Carteira" };
@@ -29,6 +31,7 @@ export default async function CarteiraPage() {
        from operacoes where usuario_id is not distinct from $1 order by data desc, id desc limit 30`,
     [usuario.id],
   );
+  const eventos = (await eventosDaCarteira(usuario.id).catch(() => [])).map((e) => ({ ...e, descricao: descreverEvento(e) }));
   const hojeIso = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
   const dinheiro = (v: number, moeda: string) => v.toLocaleString("pt-BR", { style: "currency", currency: moeda });
   const importador = <ImportadorB3 atual={posicoes.map((p) => ({ ticker: p.ticker, quantidade: p.quantidade, preco_medio: p.preco_medio }))} />;
@@ -184,6 +187,10 @@ export default async function CarteiraPage() {
           </div>
         </Cartao>
       )}
+
+      <Cartao titulo="Desdobramentos, grupamentos e bonificações">
+        <Eventos itens={eventos} />
+      </Cartao>
 
       <div id="b3" className="scroll-mt-20"><Cartao titulo="Importar da B3">{importador}</Cartao></div>
 

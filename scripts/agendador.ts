@@ -4,6 +4,7 @@ import { rodarAnalise } from "../lib/analise";
 import { vigiarCarteira } from "../lib/alertas";
 import { atualizarPrecosDoDia } from "../lib/precosAoVivo";
 import { vigiarPrecosAlvo } from "../lib/precoAlvo";
+import { atualizarEventos } from "../lib/eventos";
 
 const HORARIO = process.env.ANALISE_CRON ?? "0 7 * * 1-5";
 // Vigia de alertas de venda: a cada 30 minutos, das 7h às 22h, todos os dias (notícia sai também no fim de semana)
@@ -15,6 +16,9 @@ async function rodar() {
   if ("motivo" in r) return console.warn(`Análise não iniciada: ${r.motivo}`);
   await r.termino;
   console.log(`Análise terminou em ${Math.round((Date.now() - inicio) / 1000)}s`);
+  // Desdobramentos, grupamentos e bonificações: ajusta a quantidade e o preço médio das carteiras
+  const ajustes = await atualizarEventos().catch((err) => [`falhou: ${(err as Error).message}`]);
+  for (const a of ajustes) console.log(`Evento societário: ${a}`);
 }
 
 cron.schedule(HORARIO, rodar, { timezone: "America/Sao_Paulo" });

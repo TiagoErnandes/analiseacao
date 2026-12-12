@@ -38,7 +38,7 @@ function LinhaMes({ m }: { m: Mes }) {
           <ul className="mt-2 space-y-1 text-xs font-normal text-suave">
             {m.vendas.map((v, i) => (
               <li key={i}>
-                {dataBr(v.data)} · {v.ticker} · {num(v.quantidade, v.tipo === "cripto" ? 8 : 0)} por {brl(v.valor)} ·{" "}
+                {dataBr(v.data)} · {v.ticker}{v.grupo === "daytrade" && <b className="text-amber-300"> (day trade)</b>} · {num(v.quantidade, v.tipo === "cripto" ? 8 : 0)} por {brl(v.valor)} ·{" "}
                 <span className={v.lucro >= 0 ? "text-alta" : "text-baixa"}>{v.lucro >= 0 ? "lucro" : "prejuízo"} {brl(Math.abs(v.lucro))}</span>
                 {v.estimado && <span className="text-amber-300" title="Preço médio reconstruído pelo cadastro da carteira"> (estimado)</span>}
               </li>
@@ -54,7 +54,10 @@ function LinhaMes({ m }: { m: Mes }) {
       <td className="text-right"><Valor v={m.lucroComum} /></td>
       <td className="text-right"><Valor v={m.lucroFii} /></td>
       <td className="text-right"><Valor v={m.lucroCripto} /></td>
-      <td className="text-right text-suave">{m.prejuizoComumUsado + m.prejuizoFiiUsado > 0 ? brl(m.prejuizoComumUsado + m.prejuizoFiiUsado) : "—"}</td>
+      <td className="text-right" title={m.irrfDayTrade > 0 ? `IRRF de 1% já retido: ${brl(m.irrfDayTrade)}` : undefined}><Valor v={m.lucroDayTrade} /></td>
+      <td className="text-right text-suave">
+        {m.prejuizoComumUsado + m.prejuizoFiiUsado + m.prejuizoDayTradeUsado > 0 ? brl(m.prejuizoComumUsado + m.prejuizoFiiUsado + m.prejuizoDayTradeUsado) : "—"}
+      </td>
       <td className="text-right font-semibold">{m.darf > 0 ? brl(m.darf) : <span className="font-normal text-fraco">{m.imposto > 0 ? "abaixo de R$ 10" : "—"}</span>}</td>
       <td className="text-right">{m.vencimento ? dataBr(m.vencimento) : <span className="text-fraco">—</span>}</td>
     </tr>
@@ -87,7 +90,9 @@ export default async function ImpostoDeRenda({ searchParams }: { searchParams: P
         <p className="mt-2 max-w-3xl text-sm leading-relaxed text-suave">
           Calculado pelas compras e vendas lançadas ou importadas da B3 (arquivo de Negociação). Ações: isento quando as vendas de ações no
           mês somam até R$ 20 mil; acima disso, 15% sobre o lucro. ETFs e BDRs pagam 15% sem isenção, FIIs 20%. Prejuízo de meses anteriores é
-          descontado do lucro (o de FII só do lucro de FII). DARF código <b className="text-texto">6015</b>, até o último dia útil do mês seguinte.
+          descontado do lucro (o de FII só do lucro de FII). Day trade (compra e venda do mesmo ativo no mesmo dia) paga 20%, as vendas
+          não contam nos R$ 20 mil, o prejuízo só compensa day trade e o IRRF de 1% é descontado. Desdobramentos, grupamentos e bonificações
+          lançados na Carteira ajustam quantidade e preço médio. DARF código <b className="text-texto">6015</b>, até o último dia útil do mês seguinte.
         </p>
       </div>
 
@@ -99,8 +104,13 @@ export default async function ImpostoDeRenda({ searchParams }: { searchParams: P
         />
         <Kpi
           rotulo="Prejuízo a compensar"
-          valor={brl(ir.prejuizoComum + ir.prejuizoFii)}
-          detalhe={<p>Ações/ETF/BDR {brl(ir.prejuizoComum)} · FII {brl(ir.prejuizoFii)}</p>}
+          valor={brl(ir.prejuizoComum + ir.prejuizoFii + ir.prejuizoDayTrade)}
+          detalhe={
+            <p>
+              Ações/ETF/BDR {brl(ir.prejuizoComum)} · FII {brl(ir.prejuizoFii)}
+              {ir.prejuizoDayTrade > 0 && <> · Day trade {brl(ir.prejuizoDayTrade)}</>}
+            </p>
+          }
           dica="Prejuízo acumulado nas vendas, descontado do lucro dos próximos meses. Informe na declaração anual para não perder."
         />
         <Kpi rotulo={`Lucro isento em ${ano}`} valor={brl(isentoAno)} detalhe="vendas de ações até R$ 20 mil no mês" dica="Vai em Rendimentos Isentos na declaração" />
@@ -124,6 +134,7 @@ export default async function ImpostoDeRenda({ searchParams }: { searchParams: P
                   <th className="!text-right">ETF e BDR</th>
                   <th className="!text-right">FII</th>
                   <th className="!text-right">Cripto</th>
+                  <th className="!text-right">Day trade</th>
                   <th className="!text-right">Prejuízo usado</th>
                   <th className="!text-right">DARF</th>
                   <th className="!text-right">Vencimento</th>
@@ -136,6 +147,8 @@ export default async function ImpostoDeRenda({ searchParams }: { searchParams: P
         <p className="border-t border-borda px-4 py-3 text-xs text-fraco">
           Clique no mês para ver cada venda. O DARF já desconta o IRRF de 0,005% retido pela corretora. Imposto abaixo de R$ 10 fica para o
           mês seguinte. Criptomoedas: isento até R$ 35 mil de vendas no mês, 15% acima disso.
+          Dividendos de uma mesma empresa acima de R$ 50 mil no mês têm 10% retidos na fonte desde 2026 (Lei 15.270/2025); veja a agenda de
+          proventos no painel.
         </p>
       </Cartao>
 

@@ -11,6 +11,9 @@ import { MeusAtivos } from "./MeusAtivos";
 import { AltasQuedas } from "./AltasQuedas";
 import { Comparativo } from "./Comparativo";
 import { ProventosMes } from "./ProventosMes";
+import { AgendaProventos } from "./AgendaProventos";
+import { MetasClasse } from "./MetasClasse";
+import { TIPOS } from "@/lib/tipos";
 import { RentabilidadeMensal } from "./RentabilidadeMensal";
 import { Projecao } from "./Projecao";
 import { SimuladorAporte, type ItemAporte } from "./SimuladorAporte";
@@ -75,7 +78,7 @@ function AcaoDoDia({ titulo, a, justificativa }: { titulo: string; a?: Analise; 
 
 export default async function Painel() {
   const usuario = await exigirUsuario();
-  const { exec, modo, estrategia, metodoTeto, rel, analises, porTicker, posicoes, evolucao, comparativo, proventosPorMes, rentMensal, resumo, setores, classes } = await carregarPainel(usuario);
+  const { exec, modo, estrategia, metodoTeto, rel, analises, porTicker, posicoes, evolucao, comparativo, proventosPorMes, agenda, rentMensal, resumo, setores, classes, metasClasse } = await carregarPainel(usuario);
   // Os alertas no celular vigiam a carteira do dono (Telegram/ntfy configurados no servidor)
   // Os alertas podem ser desligados no próprio cartão; desligados, o vigia para e o cartão fica recolhido
   const alertasAtivos = usuario.admin && (await alertasCarteiraAtivos());
@@ -246,6 +249,10 @@ export default async function Painel() {
         </Cartao>
       </section>
 
+      <Cartao titulo="Metas por classe e rebalanceamento" acao={<span className="text-xs text-fraco">onde colocar o próximo aporte</span>}>
+        <MetasClasse classes={classes} metas={metasClasse} todas={TIPOS.map((t) => ({ id: t.id, nome: t.nome }))} />
+      </Cartao>
+
       <MeusAtivos posicoes={posicoes} patrimonio={resumo.patrimonio} pesoIdeal={pesoIdeal} />
 
       <section className="grid gap-4 lg:grid-cols-2">
@@ -291,6 +298,10 @@ export default async function Painel() {
           <Comparativo carteira={resumo.rentabilidade12m.valor} dados={comparativo} />
         </Cartao>
       </section>
+
+      <Cartao titulo="Agenda de proventos" acao={<span className="text-xs text-fraco">a receber e anunciados</span>}>
+        <AgendaProventos agenda={agenda} />
+      </Cartao>
 
       <Cartao titulo="Rentabilidade mês a mês × CDI e Ibovespa" acao={<span className="text-xs text-fraco">por cotas</span>}>
         <RentabilidadeMensal dados={rentMensal} />
