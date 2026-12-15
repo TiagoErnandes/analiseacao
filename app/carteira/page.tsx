@@ -24,7 +24,7 @@ export const metadata: Metadata = { title: "Carteira" };
 
 export default async function CarteiraPage() {
   const usuario = await exigirUsuario();
-  const { posicoes, resumo } = await carregarPainel(usuario); // também cria a tabela de operações
+  const { posicoes, resumo } = await carregarPainel(usuario, { agenda: false }); // também cria a tabela de operações
   const operacoes = await query<{ id: number; data: string; ticker: string; tipo: "C" | "V"; quantidade: number; preco: number; custos: number; moeda: string; moeda_paga: string | null; cambio_pago: number | null }>(
     `select id, data::text, ticker, tipo, quantidade, preco, custos, moeda_paga, cambio_pago,
             case when tipo_ativo in ('stock', 'etf_int', 'reit') then 'USD' else 'BRL' end as moeda

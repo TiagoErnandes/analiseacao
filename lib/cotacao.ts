@@ -31,7 +31,7 @@ const memoria = new Map<string, { ate: number; dados: Cotacao }>();
 
 async function chart(simbolo: string, range: string, interval: string) {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(simbolo)}?range=${range}&interval=${interval}`;
-  const res = await fetch(url, { headers: UA, cache: "no-store" });
+  const res = await fetch(url, { headers: UA, cache: "no-store", signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`Yahoo ${simbolo}: HTTP ${res.status}`);
   const r = ((await res.json()) as any)?.chart?.result?.[0];
   if (!r) throw new Error(`Yahoo ${simbolo}: sem dados`);

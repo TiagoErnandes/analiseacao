@@ -85,7 +85,8 @@ export function aplicarMetodoTetoEmTodas<T extends Analise>(analises: T[], metod
   return metodo === "mediana" ? analises : analises.map((a) => aplicarMetodoTeto(a, metodo, balancear));
 }
 
-export async function carregarPainel(usuario: Usuario) {
+/** `agenda: false`: pula a agenda de proventos (consulta a B3), que só o painel mostra. */
+export async function carregarPainel(usuario: Usuario, opcoes: { agenda?: boolean } = {}) {
   const exec = await ultimaExecucao(); // também garante as colunas novas no banco
   const [relDia] = await query<Relatorio>("select * from relatorio_diario order by data desc limit 1");
   const carteira = await carteiraDe(usuario.id);
@@ -129,7 +130,9 @@ export async function carregarPainel(usuario: Usuario) {
   const patrimonio = base.reduce((s, p) => s + p.valor, 0);
   const [recebidos, agenda] = await Promise.all([
     proventosRecebidos(base.map((p) => ({ ticker: p.ticker, quantidade: p.quantidade, cambio: p.cambio, desde: p.desde })), usuario.id),
-    agendaProventos(
+    opcoes.agenda === false
+      ? Promise.resolve({ itens: [], aReceber: 0, anunciado: 0, porMes: [], retencao10: 0 })
+      : agendaProventos(
       base.map((p) => ({ ticker: p.ticker, tipo: p.a?.tipo ?? p.tipo ?? "acao", quantidade: p.quantidade, cambio: p.cambio, desde: p.desde })),
       usuario.id,
     ).catch(() => ({ itens: [], aReceber: 0, anunciado: 0, porMes: [], retencao10: 0 })),

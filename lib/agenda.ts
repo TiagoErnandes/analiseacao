@@ -84,7 +84,7 @@ export async function agendaProventos(
     nacionais
       .filter((p) => p.tipo === "acao")
       .map(async (p) => {
-        const info = await infoB3(p.ticker).catch(() => null);
+        const info = await infoB3(p.ticker, { semEsperar: true }).catch(() => null);
         if (!info) return;
         doB3.add(p.ticker);
         const minhas = ops.filter((o) => o.ticker === p.ticker);
