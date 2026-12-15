@@ -21,6 +21,8 @@ import { BotaoAcompanhar } from "./BotaoAcompanhar";
 import { PrecoAlvo } from "./PrecoAlvo";
 import { celularConfigurado, emailConfigurado, precoAlvoDe } from "@/lib/precoAlvo";
 import { analisarAvulso } from "@/lib/analise";
+import { precoYahoo } from "@/lib/mercado";
+import { simboloYahoo } from "@/lib/tipos";
 import { Dica } from "../../ui";
 import { dadosEscolha } from "@/lib/escolhaDados";
 import { ChecklistCompra, HistoricoMultiplosCartao, SetorCartao } from "./Escolha";
@@ -45,6 +47,23 @@ function Indicador({ rotulo, valor, dica }: { rotulo: string; valor: React.React
   );
 }
 
+/** Troca o preço de uma análise antiga pela cotação de agora (até 4 s; se o Yahoo não responder, fica o da análise). */
+async function comCotacaoDeAgora(a: Analise): Promise<Analise> {
+  if (a.tipo === "cripto") return a; // cripto é guardada em reais e o Yahoo devolve em dólar
+  const p = await Promise.race([
+    precoYahoo(simboloYahoo(a.ticker, a.tipo)).catch(() => null),
+    new Promise<null>((ok) => setTimeout(() => ok(null), 4_000)),
+  ]);
+  if (p?.preco == null || p.preco <= 0) return a;
+  return {
+    ...a,
+    preco: p.preco,
+    variacao_dia: p.variacaoDia,
+    margem: a.preco_teto && a.preco_teto > 0 ? a.preco_teto / p.preco - 1 : a.margem,
+    dy_12m: a.dpa_12m && a.dpa_12m > 0 ? a.dpa_12m / p.preco : a.dy_12m,
+  };
+}
+
 export default async function AcaoPage({ params }: Params) {
   const ticker = (await params).ticker.toUpperCase();
   const usuario = await exigirUsuario();
@@ -54,6 +73,9 @@ export default async function AcaoPage({ params }: Params) {
   if (!a) {
     [a] = await query<Analise>("select * from analises where ticker = $1 order by data desc limit 1", [ticker]);
     if (a) a = aplicarMetodoTeto({ ...a, na_carteira: posicoes.some((p) => p.ticker === ticker) }, metodoTeto, balancear);
+    // Ativo que saiu da análise diária: a última análise é antiga e o preço dela parou no dia em que foi feita
+    // (o agendador só atualiza a análise do dia). Mostra a cotação de agora, a mesma que o vigia do preço-alvo usa.
+    if (a) a = await comCotacaoDeAgora(a);
   }
   // Fora da lista: analisa na hora (mesmo cálculo, sem IA, não entra no ranking)
   const avulso = !a;
