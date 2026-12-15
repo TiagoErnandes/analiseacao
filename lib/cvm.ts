@@ -58,12 +58,27 @@ export type InfoB3 = { codigoCvm: number | null; proventos: ProventoAnunciado[] 
 /** Classe da ação no ISIN (BRPETRACNPR6 -> ACNPR) para separar proventos de ON e PN. */
 export const CLASSE: Record<string, string[]> = { "3": ["ACNOR"], "4": ["ACNPR"], "5": ["ACNPA"], "6": ["ACNPB"], "7": ["ACNPC"], "8": ["ACNPD"] };
 
-/** Dados da empresa na B3 (guardados por 1 dia). Só para ações. */
-export async function infoB3(ticker: string): Promise<InfoB3 | null> {
+/** Emissores cuja busca na B3 está em andamento ou falhou há pouco (para as páginas não repetirem a espera). */
+const b3Buscando = new Map<string, Promise<unknown>>();
+const b3FalhouEm = new Map<string, number>();
+
+/**
+ * Dados da empresa na B3 (guardados por 1 dia). Só para ações.
+ * `semEsperar`: com dados guardados (de qualquer idade), responde na hora e atualiza por trás. É o que as páginas usam,
+ * para não ficarem até 20 s esperando a B3 quando ela está lenta ou fora do ar.
+ */
+export async function infoB3(ticker: string, opcoes: { semEsperar?: boolean } = {}): Promise<InfoB3 | null> {
   const emissor = ticker.slice(0, 4).toUpperCase();
   const chave = `b3:${emissor}`;
   const c = await lerCache<{ codigoCvm: number | null; proventos: (ProventoAnunciado & { isin: string })[] }>(chave);
   let dados = c?.idadeDias != null && c.idadeDias < 1 ? c.dados : null;
+  if (!dados && opcoes.semEsperar && c) {
+    dados = c.dados;
+    if (!b3Buscando.has(emissor) && Date.now() - (b3FalhouEm.get(emissor) ?? 0) > 30 * 60_000) {
+      const busca = infoB3(ticker).finally(() => b3Buscando.delete(emissor));
+      b3Buscando.set(emissor, busca);
+    }
+  }
   if (!dados) {
     try {
       const param = Buffer.from(JSON.stringify({ issuingCompany: emissor, language: "pt-br" })).toString("base64");
@@ -92,6 +107,7 @@ export async function infoB3(ticker: string): Promise<InfoB3 | null> {
       };
       await salvarCache(chave, dados);
     } catch (err) {
+      b3FalhouEm.set(emissor, Date.now());
       if (!c) {
         console.warn(`  ${(err as Error).message}`);
         return null;
@@ -390,8 +406,22 @@ export type DadosCvm = {
   anos: { ano: number; lucro: number; dividendos: number | null }[]; // últimos 10 anos, do mais antigo ao mais recente
 };
 
+/** O mapa muda só quando a análise diária grava balanços novos: guardado na memória do servidor por 1 hora. */
+let cvmMem: { ate: number; dados: Promise<Map<string, DadosCvm>> } | null = null;
+
 /** Código CVM, nome, setor e os lucros e dividendos dos últimos 10 anos de cada ação da bolsa. */
-export async function dadosCvmPorTicker(hoje = new Date()): Promise<Map<string, DadosCvm>> {
+export function dadosCvmPorTicker(hoje?: Date): Promise<Map<string, DadosCvm>> {
+  if (hoje) return montarDadosCvm(hoje);
+  if (cvmMem && cvmMem.ate > Date.now()) return cvmMem.dados;
+  const dados = montarDadosCvm(new Date());
+  cvmMem = { ate: Date.now() + 3600_000, dados };
+  dados.catch(() => {
+    if (cvmMem?.dados === dados) cvmMem = null;
+  });
+  return dados;
+}
+
+async function montarDadosCvm(hoje: Date): Promise<Map<string, DadosCvm>> {
   const [tickers, anos] = await Promise.all([
     query<{ ticker: string; cd_cvm: number; nome: string | null; setor: string | null }>(
       "select t.ticker, t.cd_cvm, e.nome, e.setor from tickers_cvm t left join empresas_cvm e on e.cd_cvm = t.cd_cvm",

@@ -48,7 +48,7 @@ function Indicador({ rotulo, valor, dica }: { rotulo: string; valor: React.React
 export default async function AcaoPage({ params }: Params) {
   const ticker = (await params).ticker.toUpperCase();
   const usuario = await exigirUsuario();
-  const { rel, porTicker, posicoes, metodoTeto, estrategia } = await carregarPainel(usuario);
+  const { rel, porTicker, posicoes, metodoTeto, estrategia } = await carregarPainel(usuario, { agenda: false });
   const balancear = estrategia.atual === "balanceamento";
   let a: Analise | undefined = porTicker.get(ticker);
   if (!a) {
@@ -79,7 +79,13 @@ export default async function AcaoPage({ params }: Params) {
       [usuario.id, ticker],
     ).catch(() => []),
     // Checklist de compra, comparação com o setor e P/L de costume (só ações da B3)
-    ehAcaoB3 ? dadosEscolha(a).catch((e) => (console.warn(`Escolha ${ticker}: ${(e as Error).message}`), null)) : null,
+    // Limite de 6 s: se alguma fonte estiver lenta, a página abre sem esses cartões em vez de ficar carregando
+    ehAcaoB3
+      ? Promise.race([
+          dadosEscolha(a),
+          new Promise<null>((ok) => setTimeout(() => ok(null), 6_000)),
+        ]).catch((e) => (console.warn(`Escolha ${ticker}: ${(e as Error).message}`), null))
+      : null,
   ]);
   const yAcao = pct(exigido.acao, 1);
   const yFii = pct(exigido.fii, 1);

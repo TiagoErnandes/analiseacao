@@ -109,26 +109,55 @@ async function pagina(url: string): Promise<string> {
 
 export type TabelaFundamentus = { acoes: Linha[]; fiis: Linha[] };
 
+/** Na memória do servidor: a tabela já lida do banco, a busca em andamento e quando a última tentativa falhou. */
+let tabelaMem: { dados: TabelaFundamentus; buscadoEm: number } | null = null;
+let buscando: Promise<TabelaFundamentus> | null = null;
+let falhouEm = 0;
+const DIA_MS = 24 * 3600 * 1000;
+const ESPERA_APOS_FALHA = 30 * 60 * 1000;
+
+async function buscarTabela(): Promise<TabelaFundamentus> {
+  const [acoes, fiis] = await Promise.all([
+    pagina("https://www.fundamentus.com.br/resultado.php").then(lerTabela),
+    pagina("https://www.fundamentus.com.br/fii_resultado.php").then(lerTabela),
+  ]);
+  if (!acoes.length && !fiis.length) throw new Error("tabela vazia");
+  const dados = { acoes, fiis };
+  await salvarCache("garimpo", dados);
+  tabelaMem = { dados, buscadoEm: Date.now() };
+  falhouEm = 0;
+  return dados;
+}
+
+/** Uma busca por vez no Fundamentus; se falhar, só tenta de novo depois de 30 minutos. */
+function atualizarTabela(): Promise<TabelaFundamentus> {
+  buscando ??= buscarTabela()
+    .catch((err) => {
+      falhouEm = Date.now();
+      throw err;
+    })
+    .finally(() => {
+      buscando = null;
+    });
+  return buscando;
+}
+
 /**
  * As tabelas públicas do Fundamentus com todas as ações e FIIs da bolsa (guardadas por 1 dia).
- * Se o Fundamentus estiver fora do ar, usa a última guardada (de qualquer idade).
+ * Se já houver uma guardada, responde com ela na hora e, se estiver velha, atualiza por trás:
+ * a página nunca espera o Fundamentus (que pode levar até 1 minuto ou estar fora do ar).
  */
 export async function tabelaFundamentus(): Promise<TabelaFundamentus> {
-  const c = await lerCache<TabelaFundamentus>("garimpo");
-  if (c && c.idadeDias < 1) return c.dados;
-  try {
-    const [acoes, fiis] = await Promise.all([
-      pagina("https://www.fundamentus.com.br/resultado.php").then(lerTabela),
-      pagina("https://www.fundamentus.com.br/fii_resultado.php").then(lerTabela),
-    ]);
-    if (!acoes.length && !fiis.length) throw new Error("tabela vazia");
-    const dados = { acoes, fiis };
-    await salvarCache("garimpo", dados);
-    return dados;
-  } catch (err) {
-    if (!c) throw err;
-    return c.dados;
+  if (!tabelaMem) {
+    const c = await lerCache<TabelaFundamentus>("garimpo");
+    if (c) tabelaMem = { dados: c.dados, buscadoEm: c.buscadoEm.getTime() };
   }
+  if (!tabelaMem) return atualizarTabela(); // primeira vez: não há o que mostrar, espera a busca
+  const velha = Date.now() - tabelaMem.buscadoEm >= DIA_MS;
+  if (velha && !buscando && Date.now() - falhouEm > ESPERA_APOS_FALHA) {
+    atualizarTabela().catch((e) => console.warn(`Fundamentus: ${(e as Error).message} (segue com a tabela guardada)`));
+  }
+  return tabelaMem.dados;
 }
 
 /** Ativos achados hoje (guardados por 1 dia). `ja`: tickers que já estão na análise. */
