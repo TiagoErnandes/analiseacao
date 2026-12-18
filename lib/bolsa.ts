@@ -145,7 +145,7 @@ export async function comTodaABolsa(analises: Analise[], data: string, exigido?:
   );
   const comSetor = (a: Analise): Analise => {
     const s = cvm.get(a.ticker)?.setor;
-    return (a.tipo ?? "acao") === "acao" && s ? { ...a, pl_setor: plSetor.get(s) ?? null } : a;
+    return (a.tipo ?? "acao") === "acao" && s ? { ...a, pl_setor: plSetor.get(s) ?? null, setor_cvm: s } : a;
   };
   return [
     ...analises.map((a) => {
