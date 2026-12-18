@@ -1,4 +1,5 @@
 // Painel: as 3 maiores altas e as 3 maiores quedas do dia entre os ativos da carteira, em % e em reais.
+// Criptomoedas ficam de fora: oscilam muito mais que ações e FIIs e tomariam o painel (pedido do Tiago).
 import Link from "next/link";
 import type { Posicao } from "@/lib/painel";
 import { brl, dinheiro } from "@/lib/format";
@@ -49,7 +50,7 @@ function Lista({ titulo, itens, cor }: { titulo: string; itens: Movimento[]; cor
 
 export function AltasQuedas({ posicoes, quantos = 3 }: { posicoes: Posicao[]; quantos?: number }) {
   const movimentos: Movimento[] = posicoes
-    .filter((p) => p.tipo !== "renda_fixa" && p.a?.variacao_dia != null && p.a.preco != null && p.valor > 0)
+    .filter((p) => p.tipo !== "renda_fixa" && p.tipo !== "cripto" && p.a?.tipo !== "cripto" && p.a?.variacao_dia != null && p.a.preco != null && p.valor > 0)
     .map((p) => {
       const v = p.a!.variacao_dia!;
       const fator = v / (1 + v); // preço de hoje × fator = quanto andou desde o fechamento de ontem
@@ -63,7 +64,7 @@ export function AltasQuedas({ posicoes, quantos = 3 }: { posicoes: Posicao[]; qu
     <Cartao
       titulo="Maiores altas e quedas do dia na carteira"
       acao={
-        <span className="text-xs text-fraco" title="Soma do que todas as posições de renda variável ganharam ou perderam hoje">
+        <span className="text-xs text-fraco" title="Soma do que as posições de renda variável (sem cripto) ganharam ou perderam hoje">
           Saldo do dia <b className={`tabular-nums ${saldo >= 0 ? "text-alta" : "text-baixa"}`}>{sinal(saldo, brl(Math.abs(saldo)))}</b>
         </span>
       }
