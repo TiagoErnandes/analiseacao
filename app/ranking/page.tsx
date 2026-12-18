@@ -13,6 +13,8 @@ import { SeletorMetodoTeto } from "../SeletorMetodoTeto";
 import { Cartao, Vazio } from "../ui";
 import { TabelaRanking, type InicialRanking } from "./TabelaRanking";
 import { ExportarCarteira } from "../carteira/ExportarCarteira";
+import { resumoCasas, valoresDasCasas, valoresPara } from "@/lib/casasAnalise";
+import { ImportarCasa } from "./ImportarCasa";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Ranking" };
@@ -27,7 +29,16 @@ export default async function Ranking({ searchParams }: { searchParams: Promise<
   // As analisadas do dia e todas as outras ações da bolsa (teto estimado pelo Fundamentus e pela CVM), pela mediana
   const base = rel ? await comTodaABolsa(await query<Analise>("select * from analises where data = $1", [rel.data]), rel.data, y.acao) : [];
   // Pelo método escolhido
-  const analises = rel ? aplicarMetodoTetoEmTodas(marcarCarteira(base, meus), metodo, estrategia.atual === "balanceamento") : [];
+  const comTeto = rel ? aplicarMetodoTetoEmTodas(marcarCarteira(base, meus), metodo, estrategia.atual === "balanceamento") : [];
+  // Valor intrínseco das casas de análise importadas (se a tabela falhar, o ranking abre sem ele)
+  const [casas, resumo] = await Promise.all([
+    valoresDasCasas().catch((e) => (console.warn(`Casas de análise: ${(e as Error).message}`), new Map())),
+    resumoCasas().catch(() => []),
+  ]);
+  const analises = comTeto.map((a) => {
+    const v = valoresPara(casas, a.ticker);
+    return v.length ? { ...a, casas: v.map((x) => ({ casa: x.casa, valor: x.valor_intrinseco, atualizado: x.atualizado, classe: x.classe })) } : a;
+  });
   // Foto do dia (para a seta de posição e o placar): a mediana sempre, e o método escolhido quando é outro
   let anterior: Awaited<ReturnType<typeof fotoAnterior>> = null;
   if (rel) {
@@ -72,6 +83,9 @@ export default async function Ranking({ searchParams }: { searchParams: Promise<
           />
         </Cartao>
       )}
+      <Cartao titulo="Valor intrínseco de casas de análise">
+        <ImportarCasa casas={resumo} podeImportar={usuario.admin} />
+      </Cartao>
       {analises.length ? (
         <TabelaRanking analises={analises} inicial={inicial} metodoNome={infoMetodo(metodo).nome} anterior={anterior} />
       ) : (

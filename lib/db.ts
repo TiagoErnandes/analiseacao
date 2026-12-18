@@ -75,6 +75,7 @@ export type Analise = {
   divida?: number | null; // só no ranking: dívida bruta ÷ patrimônio (Fundamentus)
   lpa_medio?: number | null; // só no ranking: lucro médio por ação de 5 anos (CVM), usado no preço teto
   pl_setor?: number | null; // só no ranking: P/L mediano das empresas do mesmo setor (CVM)
+  casas?: { casa: string; valor: number; atualizado: string | null; classe?: string }[]; // só no ranking: valor intrínseco das casas de análise
 };
 
 export type Relatorio = {

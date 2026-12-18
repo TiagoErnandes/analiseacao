@@ -26,6 +26,7 @@ import { simboloYahoo } from "@/lib/tipos";
 import { Dica } from "../../ui";
 import { dadosEscolha } from "@/lib/escolhaDados";
 import { ChecklistCompra, HistoricoMultiplosCartao, SetorCartao } from "./Escolha";
+import { margemSegurancaCasa, potencialCasa, valoresDaCasaPara } from "@/lib/casasAnalise";
 
 export const dynamic = "force-dynamic";
 
@@ -89,7 +90,7 @@ export default async function AcaoPage({ params }: Params) {
     : true;
 
   const ehAcaoB3 = (a.tipo ?? "acao") === "acao" && (a.moeda ?? "BRL") === "BRL";
-  const [historico, exigido, alvo, compras, escolha] = await Promise.all([
+  const [historico, exigido, alvo, compras, escolha, casas] = await Promise.all([
     historicoDe(ticker),
     yieldAtual(),
     precoAlvoDe(usuario.id, ticker).catch(() => null),
@@ -108,6 +109,8 @@ export default async function AcaoPage({ params }: Params) {
           new Promise<null>((ok) => setTimeout(() => ok(null), 6_000)),
         ]).catch((e) => (console.warn(`Escolha ${ticker}: ${(e as Error).message}`), null))
       : null,
+    // Valor intrínseco das casas de análise importadas no ranking
+    valoresDaCasaPara(ticker).catch(() => []),
   ]);
   const yAcao = pct(exigido.acao, 1);
   const yFii = pct(exigido.fii, 1);
@@ -292,6 +295,45 @@ export default async function AcaoPage({ params }: Params) {
               </p>
             )}
             {(tipo === "fii" || tipo === "etf") && <p className="text-[11px] leading-snug text-fraco">{textoJuro}</p>}
+            {casas.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="rotulo">Valor intrínseco de casas de análise</p>
+                <div className="overflow-hidden rounded-lg border border-borda">
+                  <table className="w-full text-xs">
+                    <thead className="bg-painel2 text-[10px] uppercase tracking-wider text-fraco">
+                      <tr>
+                        <th className="px-2 py-1.5 text-left font-medium">Casa</th>
+                        <th className="px-2 py-1.5 text-right font-medium">Valor</th>
+                        <th className="px-2 py-1.5 text-right font-medium">vs. {dinheiro(a.preco, moeda)}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {casas.map((c) => {
+                        const ms = margemSegurancaCasa(c.valor_intrinseco, a.preco);
+                        return (
+                          <tr key={c.casa} className="border-t border-borda">
+                            <td className="px-2 py-1.5">
+                              <span className="text-texto">{c.casa}</span>
+                              <span className="block text-[10px] leading-snug text-fraco">
+                                {[c.classe ? `valor da ${c.classe}` : null, c.atualizado ? `revisado em ${dataBr(c.atualizado)}` : null, c.roe != null ? `ROE ${pct(c.roe)}` : null]
+                                  .filter(Boolean).join(" · ")}
+                              </span>
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-semibold tabular-nums">{dinheiro(c.valor_intrinseco, moeda)}</td>
+                            <td className="px-2 py-1.5 text-right tabular-nums" title={ms != null ? `Margem de segurança (como a casa calcula): ${pct(ms)}` : undefined}>
+                              <Variacao v={potencialCasa(c.valor_intrinseco, a.preco)} />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-[11px] leading-snug text-fraco">
+                  Valor calculado pela casa, não pelo site. O percentual usa a cotação de agora (passe o mouse para ver a margem de segurança no jeito da casa).
+                </p>
+              </div>
+            )}
           </div>
         </Cartao>
 
