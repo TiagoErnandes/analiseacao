@@ -13,7 +13,8 @@ import { SeletorMetodoTeto } from "../SeletorMetodoTeto";
 import { Cartao, Vazio } from "../ui";
 import { TabelaRanking, type InicialRanking } from "./TabelaRanking";
 import { ExportarCarteira } from "../carteira/ExportarCarteira";
-import { resumoCasas, valoresDasCasas, valoresPara } from "@/lib/casasAnalise";
+import { guardarMultiplosSetor, resumoCasas, valoresDasCasas, valoresPara } from "@/lib/casasAnalise";
+import { estimarPelaCasa, multiplosPorSetor } from "@/lib/casasEstimativa";
 import { ImportarCasa } from "./ImportarCasa";
 
 export const dynamic = "force-dynamic";
@@ -35,9 +36,17 @@ export default async function Ranking({ searchParams }: { searchParams: Promise<
     valoresDasCasas().catch((e) => (console.warn(`Casas de análise: ${(e as Error).message}`), new Map())),
     resumoCasas().catch(() => []),
   ]);
-  const analises = comTeto.map((a) => {
+  const comCasa = comTeto.map((a) => {
     const v = valoresPara(casas, a.ticker);
     return v.length ? { ...a, casas: v.map((x) => ({ casa: x.casa, valor: x.valor_intrinseco, atualizado: x.atualizado, classe: x.classe })) } : a;
+  });
+  // Sem valor da casa: estimativa nossa pelo P/L implícito da casa nas empresas do mesmo setor
+  const multiplos = multiplosPorSetor(comCasa);
+  if (resumo.length) await guardarMultiplosSetor(multiplos).catch(() => {});
+  const analises = comCasa.map((a) => {
+    if (a.casas?.length) return a;
+    const e = estimarPelaCasa(a, a.setor_cvm, multiplos);
+    return e ? { ...a, casa_estimada: e } : a;
   });
   // Foto do dia (para a seta de posição e o placar): a mediana sempre, e o método escolhido quando é outro
   let anterior: Awaited<ReturnType<typeof fotoAnterior>> = null;

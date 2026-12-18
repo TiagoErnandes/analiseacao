@@ -40,7 +40,14 @@ const lpaMedio = (a: Analise) => a.lpa_medio ?? (typeof a.indicadores?.lpaMedio 
 const plVsSetor = (a: Analise) => (a.preco && a.lpa && a.lpa > 0 && a.pl_setor ? a.preco / a.lpa / a.pl_setor - 1 : null);
 
 /** Valor intrínseco das casas de análise: a média, se houver mais de uma. */
-const valorCasa = (a: Analise) => (a.casas?.length ? a.casas.reduce((s, c) => s + c.valor, 0) / a.casas.length : null);
+const valorCasa = (a: Analise) =>
+  a.casas?.length ? a.casas.reduce((s, c) => s + c.valor, 0) / a.casas.length : (a.casa_estimada?.valor ?? null);
+const textoEstimativa = (a: Analise) => {
+  const e = a.casa_estimada;
+  return e
+    ? `Estimativa nossa, não é da ${e.casa}: P/L ${num(e.pl, 1)} (mediana do que a ${e.casa} paga no setor ${e.setor}: ${e.empresas.join(", ")}) × lucro por ação`
+    : "";
+};
 const potencialCasa = (a: Analise) => {
   const v = valorCasa(a);
   return v && a.preco && a.preco > 0 ? v / a.preco - 1 : null;
@@ -50,7 +57,7 @@ const COLUNAS: Coluna[] = [
   { id: "preco", rotulo: "Cotação", valor: (a) => a.preco, alinhar: "right" },
   { id: "teto", rotulo: "Preço teto", valor: (a) => a.preco_teto, alinhar: "right", dica: "Ações: método escolhido" },
   { id: "margem", rotulo: "Margem", valor: (a) => a.margem, alinhar: "right", dica: "Quanto o preço pode subir até o teto (negativo: está acima do teto)" },
-  { id: "casa", rotulo: "Valor casa", valor: (a) => valorCasa(a), alinhar: "right", dica: "Valor intrínseco da casa de análise importada (ex.: Mirai Investing)" },
+  { id: "casa", rotulo: "Valor casa", valor: (a) => valorCasa(a), alinhar: "right", dica: "Valor intrínseco da casa de análise importada (ex.: Mirai Investing). Com ≈: estimativa nossa pelo P/L que a casa paga no setor" },
   { id: "potcasa", rotulo: "Pot. casa", valor: (a) => potencialCasa(a), alinhar: "right", dica: "Quanto o preço pode subir até o valor intrínseco da casa, pela cotação de hoje" },
   { id: "rank", rotulo: "Nota", valor: (a) => a._nota?.nota ?? null, alinhar: "center", dica: "0 a 100 pelo perfil escolhido. Abra a linha para ver quanto cada parte somou" },
   { id: "lucro10", rotulo: "Lucro 10a", valor: (a) => (a.constancia?.anos ? a.constancia.anosComLucro / a.constancia.anos : null), alinhar: "center", dica: "Anos com lucro nos últimos 10 (balanços da CVM)" },
@@ -212,6 +219,7 @@ export function TabelaRanking({
       case "casa": {
         const v = valorCasa(a);
         if (v == null) return <span className="text-fraco">—</span>;
+        if (!a.casas?.length) return <span className="italic text-suave" title={textoEstimativa(a)}>≈ {brl(v)}</span>;
         const t = a.casas!.map((c) => `${c.casa}: ${brl(c.valor)}${c.classe ? ` (valor da ${c.classe})` : ""}${c.atualizado ? `, revisado em ${dataBr(c.atualizado)}` : ""}`).join("\n");
         return <span title={t}>{brl(v)}</span>;
       }
@@ -310,7 +318,7 @@ export function TabelaRanking({
                   {brl(a.preco)} · teto {brl(a.preco_teto)} · <Variacao v={a.margem} />
                 </p>
                 {valorCasa(a) != null && (
-                  <p className="text-xs text-suave tabular-nums">casa {brl(valorCasa(a))} · <Variacao v={potencialCasa(a)} /></p>
+                  <p className="text-xs text-suave tabular-nums">{a.casas?.length ? "casa" : "≈ casa (estimativa)"} {brl(valorCasa(a))} · <Variacao v={potencialCasa(a)} /></p>
                 )}
                 <p className="truncate text-[11px] text-fraco">
                   {[a.setor, a.constancia?.anos ? `lucro ${a.constancia.anosComLucro}/${a.constancia.anos}` : null, a.dy_12m != null ? `DY ${pct(a.dy_12m)}` : null].filter(Boolean).join(" · ")}
@@ -447,6 +455,7 @@ function Detalhe({ a, outras }: { a: Linha; outras?: string[] }) {
       <PorQueANota partes={a._nota?.partes ?? null} nota={a._nota?.nota ?? null} />
       <div className="space-y-0.5 text-xs text-suave">
         <p>Teto Bazin: {brl(a.teto_bazin)} · Graham: {brl(a.teto_graham)} · Buffett: {brl(a.teto_buffett)}</p>
+        {a.casa_estimada && <p title={textoEstimativa(a)}>≈ {a.casa_estimada.casa} (estimativa nossa pelo P/L do setor, {num(a.casa_estimada.pl, 1)}): {brl(a.casa_estimada.valor)}</p>}
         {a.casas?.map((c) => (
           <p key={c.casa}>
             {c.casa}: {brl(c.valor)}{c.classe ? ` (valor da ${c.classe})` : ""}{c.atualizado ? `, revisado em ${dataBr(c.atualizado)}` : ""}

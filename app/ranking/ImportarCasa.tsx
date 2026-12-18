@@ -32,7 +32,8 @@ export function ImportarCasa({ casas, podeImportar }: { casas: Resumo[]; podeImp
       <p className="leading-relaxed text-suave">
         O valor intrínseco de uma casa de análise aparece ao lado do preço teto do site: na coluna "Valor casa" do ranking e na página de cada
         ação, com o potencial pela cotação de hoje. Na Mirai Investing, use o botão "Exportar Excel" do Painel de Valuation. Importar de novo a
-        mesma casa troca todos os valores dela.
+        mesma casa troca todos os valores dela. Para as ações que a casa não cobre, o site estima o valor com o P/L que a casa paga nas
+        empresas do mesmo setor (pelo menos 2) vezes o lucro por ação. Aparece com ≈ e é uma estimativa nossa, não da casa.
       </p>
       {casas.length > 0 && (
         <ul className="space-y-1">

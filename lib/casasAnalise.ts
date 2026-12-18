@@ -180,3 +180,20 @@ export function valoresPara(mapa: Map<string, ValorCasa[]>, ticker: string): (Va
   }
   return outros;
 }
+
+/** P/L implícito da casa por setor, guardado pelo ranking para a página da ação (que não carrega a bolsa inteira). */
+export async function guardarMultiplosSetor(m: import("./casasEstimativa").MultiploSetor[]) {
+  await query(
+    `insert into config (chave, valor) values ('casa_pl_setor', $1) on conflict (chave) do update set valor = excluded.valor`,
+    [JSON.stringify(m)],
+  );
+}
+
+export async function multiplosSetorGuardados(): Promise<import("./casasEstimativa").MultiploSetor[]> {
+  const [l] = await query<{ valor: string }>("select valor from config where chave = 'casa_pl_setor'");
+  try {
+    return l ? JSON.parse(l.valor) : [];
+  } catch {
+    return [];
+  }
+}

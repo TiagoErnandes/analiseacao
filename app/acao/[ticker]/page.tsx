@@ -26,7 +26,9 @@ import { simboloYahoo } from "@/lib/tipos";
 import { Dica } from "../../ui";
 import { dadosEscolha } from "@/lib/escolhaDados";
 import { ChecklistCompra, HistoricoMultiplosCartao, SetorCartao } from "./Escolha";
-import { margemSegurancaCasa, potencialCasa, valoresDaCasaPara } from "@/lib/casasAnalise";
+import { margemSegurancaCasa, multiplosSetorGuardados, potencialCasa, valoresDaCasaPara } from "@/lib/casasAnalise";
+import { estimarPelaCasa } from "@/lib/casasEstimativa";
+import { dadosCvmPorTicker } from "@/lib/cvm";
 
 export const dynamic = "force-dynamic";
 
@@ -112,6 +114,13 @@ export default async function AcaoPage({ params }: Params) {
     // Valor intrínseco das casas de análise importadas no ranking
     valoresDaCasaPara(ticker).catch(() => []),
   ]);
+  // Sem valor da casa: estimativa nossa pelo P/L que a casa paga no setor (guardado pelo ranking)
+  const estimada =
+    casas.length === 0 && ehAcaoB3
+      ? await Promise.all([multiplosSetorGuardados(), dadosCvmPorTicker()])
+          .then(([m, cvm]) => estimarPelaCasa(a!, cvm.get(ticker)?.setor, m))
+          .catch(() => null)
+      : null;
   const yAcao = pct(exigido.acao, 1);
   const yFii = pct(exigido.fii, 1);
   const textoJuro = exigido.juroReal
@@ -295,6 +304,21 @@ export default async function AcaoPage({ params }: Params) {
               </p>
             )}
             {(tipo === "fii" || tipo === "etf") && <p className="text-[11px] leading-snug text-fraco">{textoJuro}</p>}
+            {estimada && (
+              <div className="space-y-1.5 rounded-lg border border-dashed border-borda p-3">
+                <div className="flex items-end justify-between">
+                  <div>
+                    <p className="rotulo">≈ Valor pelo P/L da {estimada.casa} no setor</p>
+                    <p className="text-lg font-semibold tabular-nums text-suave">{dinheiro(estimada.valor, moeda)}</p>
+                  </div>
+                  <p className="text-sm"><Variacao v={potencialCasa(estimada.valor, a.preco)} /></p>
+                </div>
+                <p className="text-[11px] leading-snug text-fraco">
+                  Estimativa nossa, não é da {estimada.casa}: ela não cobre {a.ticker}. P/L {num(estimada.pl, 1)} (a mediana que a casa paga em{" "}
+                  {estimada.setor}: {estimada.empresas.join(", ")}) × lucro por ação (o menor entre 12 meses e a média de 5 anos).
+                </p>
+              </div>
+            )}
             {casas.length > 0 && (
               <div className="space-y-1.5">
                 <p className="rotulo">Valor intrínseco de casas de análise</p>
